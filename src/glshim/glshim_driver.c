@@ -25,6 +25,7 @@ struct glshim_state g_glshim_state = {
 int g_glshim_tier = BOZ_TIER_HIGH;
 
 static int g_tier_initialized;
+static int g_viewmodel_pass_logged;
 
 void glshim_log(int level, const char *fmt, ...) {
     if (!g_glshim_host.log_msg || !fmt) {
@@ -376,6 +377,19 @@ static void SHIM_GL_APIENTRY shim_glBindFramebuffer(GLenum target, GLuint frameb
     }
 }
 
+static void note_world_3d_draw(GLsizei count) {
+    if (!g_glshim_state.depth_test || count < 12) {
+        return;
+    }
+    if (!g_glshim_state.has_scene_fbo) {
+        g_glshim_state.scene_fbo = g_glshim_state.bound_draw_fbo;
+        g_glshim_state.has_scene_fbo = 1;
+    }
+    if (g_glshim_state.bound_draw_fbo == g_glshim_state.scene_fbo) {
+        g_glshim_state.world_3d_draws++;
+    }
+}
+
 static void SHIM_GL_APIENTRY shim_glClear(GLbitfield mask) {
     ensure_real_core();
     if ((mask & SHIM_GL_COLOR_BUFFER_BIT) && (mask & SHIM_GL_DEPTH_BUFFER_BIT)) {
@@ -383,12 +397,27 @@ static void SHIM_GL_APIENTRY shim_glClear(GLbitfield mask) {
         g_glshim_state.has_scene_fbo = 1;
         g_glshim_state.world_3d_draws = 0;
         g_glshim_state.in_viewmodel_pass = 0;
-    } else if (mask == SHIM_GL_DEPTH_BUFFER_BIT && g_glshim_state.has_scene_fbo &&
-               g_glshim_state.bound_draw_fbo == g_glshim_state.scene_fbo &&
-               g_glshim_state.world_3d_draws >= 10) {
-        /* BOZ clears only depth between the world pass and the first-person viewmodel pass. */
-        g_glshim_state.world_3d_draws = 0;
-        g_glshim_state.in_viewmodel_pass = 1;
+    } else if ((mask & SHIM_GL_DEPTH_BUFFER_BIT) && !(mask & SHIM_GL_COLOR_BUFFER_BIT)) {
+        if (g_glshim_state.has_scene_fbo &&
+            g_glshim_state.bound_draw_fbo == g_glshim_state.scene_fbo &&
+            g_glshim_state.world_3d_draws >= 10) {
+            /* BOZ clears depth (with optional stencil) between world and viewmodel passes. */
+            if (!g_viewmodel_pass_logged) {
+                g_viewmodel_pass_logged = 1;
+                glshim_log(BOZ_GFX_LOG_INFO,
+                           "Viewmodel pass active (scene_fbo=%u world_draws=%d clear=0x%x)",
+                           g_glshim_state.scene_fbo, g_glshim_state.world_3d_draws,
+                           (unsigned int)mask);
+            }
+            g_glshim_state.world_3d_draws = 0;
+            g_glshim_state.in_viewmodel_pass = 1;
+        } else if (!g_glshim_state.has_scene_fbo || g_glshim_state.world_3d_draws == 0) {
+            /* Recover scene FBO if scaling switched FBOs after an early clear or frame skips color clear. */
+            g_glshim_state.scene_fbo = g_glshim_state.bound_draw_fbo;
+            g_glshim_state.has_scene_fbo = 1;
+            g_glshim_state.world_3d_draws = 0;
+            g_glshim_state.in_viewmodel_pass = 0;
+        }
     }
     if (g_real_gl.Clear) {
         g_real_gl.Clear(mask);
@@ -398,11 +427,7 @@ static void SHIM_GL_APIENTRY shim_glClear(GLbitfield mask) {
 static void SHIM_GL_APIENTRY shim_glDrawElements(GLenum mode, GLsizei count, GLenum type,
                                                  const void *indices) {
     ensure_real_core();
-    if (g_glshim_state.has_scene_fbo &&
-        g_glshim_state.bound_draw_fbo == g_glshim_state.scene_fbo &&
-        g_glshim_state.depth_test && count >= 12) {
-        g_glshim_state.world_3d_draws++;
-    }
+    note_world_3d_draw(count);
     glshim_shaders_on_draw();
     if (g_real_gl.DrawElements) {
         g_real_gl.DrawElements(mode, count, type, indices);
@@ -411,6 +436,7 @@ static void SHIM_GL_APIENTRY shim_glDrawElements(GLenum mode, GLsizei count, GLe
 
 static void SHIM_GL_APIENTRY shim_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     ensure_real_core();
+    note_world_3d_draw(count);
     glshim_shaders_on_draw();
     if (g_real_gl.DrawArrays) {
         g_real_gl.DrawArrays(mode, first, count);
@@ -548,6 +574,7 @@ static void glshim_shutdown(void) {
     memset(&g_glshim_host, 0, sizeof(g_glshim_host));
     memset(&g_real_gl, 0, sizeof(g_real_gl));
     g_tier_initialized = 0;
+    g_viewmodel_pass_logged = 0;
 }
 
 BOZ_GFX_EXPORT bool boz_gfx_driver_create(const struct boz_gfx_host_api *host,

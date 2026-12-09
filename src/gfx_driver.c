@@ -13,6 +13,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 #if defined(_WIN32)
 #define BOZ_LIB_GLSHIM "boz_glshim.dll"
@@ -90,14 +93,20 @@ static void host_log_msg(int level, const char *fmt, ...) {
     const char *tag = level == BOZ_GFX_LOG_ERROR  ? "ERROR"
                       : level == BOZ_GFX_LOG_WARN ? "WARN"
                                                   : "INFO";
-    fprintf(stderr, "[gfx_driver:%s] ", tag);
+    char msg[1024] = "";
     if (fmt) {
         va_list ap;
         va_start(ap, fmt);
-        vfprintf(stderr, fmt, ap);
+        vsnprintf(msg, sizeof(msg), fmt, ap);
         va_end(ap);
     }
-    fputc('\n', stderr);
+    fprintf(stderr, "[gfx_driver:%s] %s\n", tag, msg);
+#ifdef __ANDROID__
+    int prio = level == BOZ_GFX_LOG_ERROR  ? ANDROID_LOG_ERROR
+               : level == BOZ_GFX_LOG_WARN ? ANDROID_LOG_WARN
+                                           : ANDROID_LOG_INFO;
+    __android_log_print(prio, "BozRedux", "[gfx_driver:%s] %s", tag, msg);
+#endif
 }
 
 static bool host_find_texture_file(const char *filename, char *out_path, size_t out_size) {
@@ -143,16 +152,16 @@ bool gfx_driver_init(const char *root) {
     g_driver_lib = open_sibling_driver();
     if (!g_driver_lib) {
         const char *err = plat_lib_error();
-        fprintf(stderr, "[gfx_driver] %s unavailable (%s); falling back to stock rendering\n",
-                BOZ_LIB_GLSHIM, err ? err : "not found");
+        host_log_msg(BOZ_GFX_LOG_WARN, "%s unavailable (%s); falling back to stock rendering",
+                     BOZ_LIB_GLSHIM, err ? err : "not found");
         return true;
     }
 
     boz_gfx_driver_create_fn create =
         (boz_gfx_driver_create_fn)plat_lib_symbol(g_driver_lib, BOZ_GFX_DRIVER_ENTRY_NAME);
     if (!create) {
-        fprintf(stderr, "[gfx_driver] %s missing %s; falling back to stock rendering\n",
-                BOZ_LIB_GLSHIM, BOZ_GFX_DRIVER_ENTRY_NAME);
+        host_log_msg(BOZ_GFX_LOG_WARN, "%s missing %s; falling back to stock rendering",
+                     BOZ_LIB_GLSHIM, BOZ_GFX_DRIVER_ENTRY_NAME);
         plat_lib_close(g_driver_lib);
         g_driver_lib = NULL;
         return true;
@@ -171,8 +180,8 @@ bool gfx_driver_init(const char *root) {
     memset(&g_driver_api, 0, sizeof(g_driver_api));
     if (!create(&host, &g_driver_api) ||
         g_driver_api.abi_version != BOZ_GFX_DRIVER_ABI_VERSION || !g_driver_api.lookup_gl) {
-        fprintf(stderr, "[gfx_driver] %s failed to initialize; falling back to stock rendering\n",
-                BOZ_LIB_GLSHIM);
+        host_log_msg(BOZ_GFX_LOG_WARN, "%s failed to initialize; falling back to stock rendering",
+                     BOZ_LIB_GLSHIM);
         memset(&g_driver_api, 0, sizeof(g_driver_api));
         plat_lib_close(g_driver_lib);
         g_driver_lib = NULL;
@@ -180,8 +189,8 @@ bool gfx_driver_init(const char *root) {
     }
 
     g_driver_active = true;
-    fprintf(stderr, "[gfx_driver] active: %s (tier=%s)\n",
-            g_driver_api.name ? g_driver_api.name : BOZ_LIB_GLSHIM, host.gfx_tier);
+    host_log_msg(BOZ_GFX_LOG_INFO, "active: %s (tier=%s)",
+                 g_driver_api.name ? g_driver_api.name : BOZ_LIB_GLSHIM, host.gfx_tier);
     return true;
 }
 

@@ -40,6 +40,8 @@ struct tracked_prog {
 
 static struct tracked_shader g_shaders[MAX_SHADERS];
 static struct tracked_prog g_progs[MAX_PROGS];
+static int g_vm_pbr_logged;
+static int g_vm_missing_comp_logged;
 
 static int find_shader_idx(GLuint id) {
     for (int i = 0; i < MAX_SHADERS; ++i) {
@@ -702,6 +704,15 @@ void glshim_shaders_on_draw(void) {
     if (pi < 0 || g_progs[pi].role != SHAD_VIEWMODEL_3D) {
         return;
     }
+    if (!g_progs[pi].samplers_init && g_real_gl.Uniform1i) {
+        if (g_progs[pi].u_nmap >= 0) {
+            g_real_gl.Uniform1i(g_progs[pi].u_nmap, 2);
+        }
+        if (g_progs[pi].u_smap >= 0) {
+            g_real_gl.Uniform1i(g_progs[pi].u_smap, 3);
+        }
+        g_progs[pi].samplers_init = 1;
+    }
     int hn = 0;
     int hs = 0;
     glshim_textures_bind_companions(&hn, &hs);
@@ -721,6 +732,17 @@ void glshim_shaders_on_draw(void) {
         if (g_progs[pi].last_skin_mode != skin_mode) {
             g_real_gl.Uniform1i(g_progs[pi].u_skin_mode, skin_mode);
             g_progs[pi].last_skin_mode = skin_mode;
+        }
+        if (skin_mode && !g_vm_pbr_logged) {
+            g_vm_pbr_logged = 1;
+            glshim_log(BOZ_GFX_LOG_INFO,
+                       "Viewmodel PBR draw active (prog=%u tex=%u n=%d s=%d uSkinMode=1)",
+                       g_glshim_state.cur_prog, g_glshim_state.bound_tex[0], hn, hs);
+        } else if (g_glshim_state.in_viewmodel_pass && !(hn || hs) && !g_vm_missing_comp_logged) {
+            g_vm_missing_comp_logged = 1;
+            glshim_log(BOZ_GFX_LOG_INFO,
+                       "Viewmodel pass draw without companion maps (prog=%u tex=%u)",
+                       g_glshim_state.cur_prog, g_glshim_state.bound_tex[0]);
         }
     }
 }
@@ -761,4 +783,6 @@ void glshim_shaders_shutdown(void) {
         g_shaders[i].role = SHAD_NONE;
     }
     memset(g_progs, 0, sizeof(g_progs));
+    g_vm_pbr_logged = 0;
+    g_vm_missing_comp_logged = 0;
 }
