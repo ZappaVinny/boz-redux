@@ -113,7 +113,7 @@ android {
                     "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
                     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
                 )
-                targets += listOf("codboz_s3e_loader", "boz_launcher", "SDL2", "SDL2_mixer")
+                targets += listOf("codboz_s3e_loader", "boz_launcher", "boz_glshim", "SDL2", "SDL2_mixer")
             }
         }
     }

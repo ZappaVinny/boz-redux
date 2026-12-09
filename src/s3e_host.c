@@ -1,3 +1,4 @@
+#include "gfx_driver.h"
 #include "s3e_host_internal.h"
 #include <stdarg.h>
 #include "arm_emu.h"
@@ -63,7 +64,7 @@ void *open_first(const char *const *names) {
     return NULL;
 }
 
-void *lookup_gl(const char *symbol) {
+void *lookup_real_gl(const char *symbol) {
     void *addr = egl_backend_get_gl_proc(symbol);
     if (g_gles2) {
         addr = addr ? addr : plat_lib_symbol(g_gles2, symbol);
@@ -78,6 +79,16 @@ void *lookup_gl(const char *symbol) {
         }
     }
     return addr;
+}
+
+void *lookup_gl(const char *symbol) {
+    if (gfx_driver_is_active()) {
+        void *shim = gfx_driver_lookup_gl(symbol);
+        if (shim) {
+            return shim;
+        }
+    }
+    return lookup_real_gl(symbol);
 }
 
 void *lookup_egl(const char *symbol) {
@@ -138,7 +149,10 @@ bool s3e_host_init(const char *root) {
     fprintf(stderr, "[display] drawable=%ux%u surface=%ux%u offset=%u,%u pitch=%zu\n",
             g_native_window.width, g_native_window.height, g_surface.width, g_surface.height,
             g_surface.x, g_surface.y, (size_t)g_surface.width * sizeof(*g_surface_pixels));
-    return egl_backend_load_libraries();
+    if (!egl_backend_load_libraries()) {
+        return false;
+    }
+    return gfx_driver_init(g_root);
 }
 
 static void clear_timers(void) {
@@ -169,6 +183,7 @@ void s3e_host_shutdown(void) {
     s3e_socket_shutdown();
     audio_shutdown();
     input_shutdown();
+    gfx_driver_shutdown();
     egl_backend_shutdown();
     clear_timers();
     close_all_memory_files();
