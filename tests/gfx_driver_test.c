@@ -521,12 +521,52 @@ static void *test_driver_lookup(const struct boz_gfx_driver_api *drv, const char
     return fn ? fn : test_resolve_real_gl(name);
 }
 
-static void test_glshim_plugin(void) {
-    const char *shim_path = getenv("BOZ_TEST_GLSHIM_PATH");
-    if (!shim_path || !shim_path[0]) {
-        shim_path = BOZ_TEST_GLSHIM_PATH;
+#if defined(_WIN32)
+#define TEST_GLSHIM_NAME "boz_glshim.dll"
+#else
+#define TEST_GLSHIM_NAME "libboz_glshim.so"
+#endif
+
+static void *open_test_glshim(void) {
+    const char *env_path = getenv("BOZ_TEST_GLSHIM_PATH");
+    if (env_path && env_path[0]) {
+        void *lib = plat_lib_open(env_path);
+        if (lib) {
+            return lib;
+        }
     }
-    void *lib = plat_lib_open(shim_path);
+#ifdef BOZ_TEST_GLSHIM_PATH
+    if (BOZ_TEST_GLSHIM_PATH[0]) {
+        void *lib = plat_lib_open(BOZ_TEST_GLSHIM_PATH);
+        if (lib) {
+            return lib;
+        }
+    }
+#endif
+    char self_path[1024];
+    if (plat_lib_path((const void *)(uintptr_t)&open_test_glshim, self_path, sizeof(self_path))) {
+        char *sep = strrchr(self_path, '/');
+        char *back = strrchr(self_path, '\\');
+        if (back && (!sep || back > sep)) {
+            sep = back;
+        }
+        if (sep) {
+            char sibling[1200];
+            int n = snprintf(sibling, sizeof(sibling), "%.*s/%s", (int)(sep - self_path),
+                             self_path, TEST_GLSHIM_NAME);
+            if (n > 0 && (size_t)n < sizeof(sibling)) {
+                void *lib = plat_lib_open(sibling);
+                if (lib) {
+                    return lib;
+                }
+            }
+        }
+    }
+    return plat_lib_open(TEST_GLSHIM_NAME);
+}
+
+static void test_glshim_plugin(void) {
+    void *lib = open_test_glshim();
     assert(lib);
     boz_gfx_driver_create_fn create =
         (boz_gfx_driver_create_fn)plat_lib_symbol(lib, BOZ_GFX_DRIVER_ENTRY_NAME);

@@ -426,6 +426,10 @@ boz_test(client_config_test SOURCES src/client_config.c)
 boz_test(gfx_driver_test SOURCES src/gfx_driver.c src/mods.c src/client_config.c
          DEFINES BOZ_TEST_GLSHIM_PATH="$<TARGET_FILE:boz_glshim>")
 add_dependencies(gfx_driver_test boz_glshim)
+add_custom_command(TARGET gfx_driver_test POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "$<TARGET_FILE:boz_glshim>"
+          "$<TARGET_FILE_DIR:gfx_driver_test>/$<TARGET_FILE_NAME:boz_glshim>")
 boz_test(mods_test SOURCES src/mods.c src/client_config.c)
 boz_test(gamedef_test SOURCES src/gamedef.c)
 # The launcher's mod .zip installer (C++).
