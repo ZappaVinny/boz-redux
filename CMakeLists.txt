@@ -225,6 +225,7 @@ target_sources(codboz_s3e_loader PRIVATE
   ${BOZ_PLATFORM_SOURCES}
   ${BOZ_CPU_SOURCES}
   src/client_config.c
+  src/gfx_driver.c
   src/game_patches/crash_recovery.c
   src/game_patches/fov.c
   src/game_patches/frame_interpolation.c
@@ -308,7 +309,22 @@ if(NOT WIN32 AND NOT ANDROID AND NOT BOZ_GUEST_BASE)
   target_link_options(codboz_s3e_loader PRIVATE -no-pie)
 endif()
 set_target_properties(codboz_s3e_loader PROPERTIES ENABLE_EXPORTS ON BUILD_RPATH "$ORIGIN")
-add_dependencies(codboz_s3e_loader SDL2 SDL2_mixer)
+add_dependencies(codboz_s3e_loader SDL2 SDL2_mixer boz_glshim)
+
+# Optional experimental graphics driver (loaded dynamically only when Experimental Graphics is ON).
+add_library(boz_glshim SHARED
+  src/glshim/glshim_driver.c
+  src/glshim/glshim_textures.c
+  src/glshim/glshim_shaders.c)
+target_include_directories(boz_glshim PRIVATE include third_party/stb)
+target_compile_options(boz_glshim PRIVATE ${BOZ_WARNINGS})
+if(WIN32)
+  set_target_properties(boz_glshim PROPERTIES PREFIX "")
+  target_link_options(boz_glshim PRIVATE -static -static-libgcc)
+else()
+  target_link_libraries(boz_glshim PRIVATE m)
+  set_target_properties(boz_glshim PROPERTIES BUILD_RPATH "$ORIGIN")
+endif()
 
 # miniz (third_party/miniz, MIT): mod .zip files in the launcher.
 add_library(miniz STATIC third_party/miniz/miniz.c)
@@ -407,6 +423,13 @@ boz_test(s3e_zeroconf_test SOURCES tests/zeroconf_platform_fake.c src/s3e_zeroco
          INCLUDES tests)
 boz_test(s3e_timer_test SOURCES src/s3e_timer.c)
 boz_test(client_config_test SOURCES src/client_config.c)
+boz_test(gfx_driver_test SOURCES src/gfx_driver.c src/mods.c src/client_config.c
+         DEFINES BOZ_TEST_GLSHIM_PATH="$<TARGET_FILE:boz_glshim>")
+add_dependencies(gfx_driver_test boz_glshim)
+add_custom_command(TARGET gfx_driver_test POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          "$<TARGET_FILE:boz_glshim>"
+          "$<TARGET_FILE_DIR:gfx_driver_test>/$<TARGET_FILE_NAME:boz_glshim>")
 boz_test(mods_test SOURCES src/mods.c src/client_config.c)
 boz_test(gamedef_test SOURCES src/gamedef.c)
 # The launcher's mod .zip installer (C++).

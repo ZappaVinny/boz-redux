@@ -60,7 +60,9 @@ jobs:
         if: matrix.arch
         with:
           name: windows-tests-${{ matrix.arch }}
-          path: build/windows-${{ matrix.arch }}/tests/*_test.exe
+          path: |
+            build/windows-${{ matrix.arch }}/tests/*_test.exe
+            build/windows-${{ matrix.arch }}/tests/boz_glshim.dll
           retention-days: 1
 
   # The 64-bit client and its tests, in the PC memory map and the guest-base map Android uses.

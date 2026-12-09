@@ -7,7 +7,7 @@ build="$here/build/windows-$arch"
 stage="$build/package/BOZ-Redux"
 rm -rf "$build/package"
 mkdir -p "$stage"
-cp "$build/bin/boz-redux.exe" "$build/bin/codboz_s3e_loader.exe" "$build/bin/codboz_apk_extract.exe" "$build/bin/SDL2.dll" "$build/bin/SDL2_mixer.dll" "$stage/"
+cp "$build/bin/boz-redux.exe" "$build/bin/codboz_s3e_loader.exe" "$build/bin/codboz_apk_extract.exe" "$build/bin/SDL2.dll" "$build/bin/SDL2_mixer.dll" "$build/bin/boz_glshim.dll" "$stage/"
 # Cross toolchains prefix strip; an MSYS2 MINGW32 shell on Windows has it as plain strip.
 if [ "$arch" = x64 ]; then cross=x86_64-w64-mingw32; else cross=i686-w64-mingw32; fi
 strip_tool="$(command -v $cross-strip || command -v strip)"

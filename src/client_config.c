@@ -35,6 +35,10 @@ static const char DEFAULT_CONFIG_HEAD[] =
     "# Field of view when not aiming, as the game counts it (50 in most maps, 20-140). Empty: each\n"
     "# map's own. Aiming down sights still zooms.\n"
     "fov =\n"
+    "# Experimental GLES shader and HD texture driver (off by default).\n"
+    "experimental_graphics = false\n"
+    "# Quality tier for experimental graphics: auto, high, or perf.\n"
+    "gfx_tier = auto\n"
     "\n"
     "[input]\n"
     "# Mouse look speed: 0.022 degrees per mouse count at 1.0, the scale Source and Quake games\n"
@@ -325,6 +329,19 @@ static bool apply(const char *section, const char *key, const char *value) {
                 return false;
             }
             return true;
+        }
+        if (!strcmp(key, "experimental_graphics") && parse_bool(value, &flag)) {
+            if (flag) {
+                set_default("BOZ_EXPERIMENTAL_GRAPHICS", "1");
+            }
+            return true;
+        }
+        if (!strcmp(key, "gfx_tier")) {
+            if (!strcmp(value, "auto") || !strcmp(value, "high") || !strcmp(value, "perf")) {
+                set_default("BOZ_GFX_TIER", value);
+                return true;
+            }
+            return false;
         }
     } else if (!strcmp(section, "input")) {
         if (!strcmp(key, "look_sensitivity") && is_number(value)) {
