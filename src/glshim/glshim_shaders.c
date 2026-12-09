@@ -8,18 +8,21 @@
 enum {
     SHAD_NONE = 0,
     SHAD_VIEWMODEL_3D = 1,
+    SHAD_WORLD_LM_3D = 2,
 };
 
 enum {
-    MAX_SHADERS = 256,
-    MAX_PROGS = 256,
+    MAX_SHADERS = 512,
+    MAX_PROGS = 512,
 };
 
 struct tracked_shader {
     GLuint id;
     GLenum type;
     uint8_t role;
+    uint8_t fallback_stage;
     char *orig_src;
+    char *defs_src;
 };
 
 struct tracked_prog {
@@ -41,7 +44,7 @@ struct tracked_prog {
 static struct tracked_shader g_shaders[MAX_SHADERS];
 static struct tracked_prog g_progs[MAX_PROGS];
 static int g_vm_pbr_logged;
-static int g_vm_missing_comp_logged;
+static int g_world_pbr_logged;
 
 static int find_shader_idx(GLuint id) {
     for (int i = 0; i < MAX_SHADERS; ++i) {
@@ -365,6 +368,7 @@ static const char *FS_VIEWMODEL_BODY =
     "    HP float vnLen2 = dot(vViewNorm, vViewNorm);\n"
     "    HP vec3 N = (vnLen2 > 1e-8) ? (vViewNorm * inversesqrt(vnLen2)) : vec3(0.0, 0.0, 1.0);\n"
     "#if defined(BOZ_HAS_DERIV) && defined(UV0_STREAM)\n"
+    "#ifdef BOZ_PERF_TIER\n"
     "    if (uHasNormal == 1) {\n"
     "        HP vec3 dp1 = dFdx(vViewPos);\n"
     "        HP vec3 dp2 = dFdy(vViewPos);\n"
@@ -383,6 +387,35 @@ static const char *FS_VIEWMODEL_BODY =
     "            if (nc2 > 1e-8) N = Nc * inversesqrt(nc2);\n"
     "        }\n"
     "    }\n"
+    "#else\n"
+    "    HP vec3 dp1 = dFdx(vViewPos);\n"
+    "    HP vec3 dp2 = dFdy(vViewPos);\n"
+    "    mediump vec2 duv1 = dFdx(uv0);\n"
+    "    mediump vec2 duv2 = dFdy(uv0);\n"
+    "    HP vec3 dp2p = cross(dp2, N);\n"
+    "    HP vec3 dp1p = cross(N, dp1);\n"
+    "    HP vec3 T = dp2p * duv1.x + dp1p * duv2.x;\n"
+    "    HP vec3 B = dp2p * duv1.y + dp1p * duv2.y;\n"
+    "    HP float tbMax = max(dot(T, T), dot(B, B));\n"
+    "    if (tbMax > 1e-8 && tbMax < 1e12) {\n"
+    "        HP float invmax = inversesqrt(tbMax);\n"
+    "        HP vec3 Norig = N;\n"
+    "        if (uHasNormal == 1) {\n"
+    "            mediump vec3 mapN = texture2D(uNormalMap, uv0).xyz * 2.0 - 1.0;\n"
+    "            HP vec3 Nc = T * (mapN.x * invmax) + B * (mapN.y * invmax) + Norig * max(mapN.z, 0.12);\n"
+    "            HP float nc2 = dot(Nc, Nc);\n"
+    "            if (nc2 > 1e-8) N = Nc * inversesqrt(nc2);\n"
+    "        } else {\n"
+    "            HP float hC = dot(alb.rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            HP float hX = dot(texture2D(inSampler0, uv0 + vec2(1.0 / 1024.0, 0.0)).rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            HP float hY = dot(texture2D(inSampler0, uv0 + vec2(0.0, 1.0 / 1024.0)).rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            HP vec3 bN = normalize(vec3((hC - hX) * 3.2, (hC - hY) * 3.2, 1.0));\n"
+    "            HP vec3 Nc = T * (bN.x * invmax) + B * (bN.y * invmax) + Norig * bN.z;\n"
+    "            HP float nc2 = dot(Nc, Nc);\n"
+    "            if (nc2 > 1e-8) N = Nc * inversesqrt(nc2);\n"
+    "        }\n"
+    "    }\n"
+    "#endif\n"
     "#endif\n"
     "    HP vec3 Vraw = vec3(-vClipXY.x * 0.52, -vClipXY.y * 0.30, 1.0);\n"
     "    HP vec3 V = Vraw * inversesqrt(max(dot(Vraw, Vraw), 1e-6));\n"
@@ -451,16 +484,342 @@ static const char *FS_VIEWMODEL_BODY =
     "    gl_FragColor = fragColor;\n"
     "}\n";
 
+static const char *VS_WORLD_LM_BODY =
+    "#ifdef GL_ES\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "#define HP highp\n"
+    "#else\n"
+    "#define HP mediump\n"
+    "#endif\n"
+    "#else\n"
+    "#define lowp\n"
+    "#define mediump\n"
+    "#define highp\n"
+    "#define HP\n"
+    "#endif\n"
+    "attribute highp vec4 inVert;\n"
+    "uniform highp mat4 inPMVMat;\n"
+    "attribute mediump vec2 inUV0;\n"
+    "uniform mediump vec2 inUVOffset;\n"
+    "uniform mediump vec2 inUVScale;\n"
+    "attribute mediump vec2 inUV1;\n"
+    "uniform mediump vec2 inUV1Scale;\n"
+    "varying mediump vec2 outUV;\n"
+    "varying mediump vec2 outUV1;\n"
+    "#if defined(COL_STREAM)\n"
+    "attribute lowp vec4 inCol;\n"
+    "#else\n"
+    "uniform lowp vec4 inMaterialAmbient;\n"
+    "#endif\n"
+    "varying lowp vec4 outCol;\n"
+    "#if defined(FAST_FOG)\n"
+    "uniform mediump float inFogNear;\n"
+    "uniform mediump float inFogRange;\n"
+    "uniform lowp vec4 inFogColour;\n"
+    "varying lowp vec4 outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "uniform mediump float inFogNear;\n"
+    "uniform mediump float inFogRange;\n"
+    "varying lowp float outFog;\n"
+    "#endif\n"
+    "varying HP vec3 vViewVert;\n"
+    "varying mediump vec2 vClipXY;\n"
+    "void main(void) {\n"
+    "    gl_Position = inPMVMat * inVert;\n"
+    "    HP vec3 r0 = normalize(vec3(inPMVMat[0][0], inPMVMat[1][0], inPMVMat[2][0]) + vec3(1e-6, 0.0, 0.0));\n"
+    "    HP vec3 r1 = normalize(vec3(inPMVMat[0][1], inPMVMat[1][1], inPMVMat[2][1]) + vec3(0.0, 1e-6, 0.0));\n"
+    "    HP vec3 r2 = -normalize(vec3(inPMVMat[0][2], inPMVMat[1][2], inPMVMat[2][2]) + vec3(0.0, 0.0, 1e-6));\n"
+    "    vViewVert = vec3(dot(r0, inVert.xyz), dot(r1, inVert.xyz), dot(r2, inVert.xyz));\n"
+    "    vClipXY = gl_Position.xy / max(abs(gl_Position.w), 0.001);\n"
+    "#if defined(FAST_FOG)\n"
+    "    HP float ffr = (abs(inFogRange) > 1e-5) ? inFogRange : 1.0;\n"
+    "    outFogCol = inFogColour * clamp((gl_Position.z - inFogNear) / ffr, 0.0, 1.0);\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "    HP float fr = (abs(inFogRange) > 1e-5) ? inFogRange : 1.0;\n"
+    "    outFog = (gl_Position.z - inFogNear) / fr;\n"
+    "#endif\n"
+    "    outUV = inUV0 * inUVScale + inUVOffset;\n"
+    "    outUV1 = inUV1 * inUV1Scale;\n"
+    "#if defined(COL_STREAM)\n"
+    "    outCol = inCol;\n"
+    "#else\n"
+    "    outCol = inMaterialAmbient;\n"
+    "#endif\n"
+    "}\n";
+
+static const char *FS_WORLD_LM_BODY =
+    "#ifdef GL_ES\n"
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\n"
+    "#define HP highp\n"
+    "#else\n"
+    "#define HP mediump\n"
+    "#endif\n"
+    "precision mediump float;\n"
+    "#else\n"
+    "#define lowp\n"
+    "#define mediump\n"
+    "#define highp\n"
+    "#define HP\n"
+    "#endif\n"
+    "uniform sampler2D inSampler0;\n"
+    "uniform sampler2D inSampler1;\n"
+    "uniform sampler2D uNormalMap;\n"
+    "uniform sampler2D uSpecMap;\n"
+    "uniform int uHasNormal;\n"
+    "uniform int uHasSpec;\n"
+    "varying mediump vec2 outUV;\n"
+    "varying mediump vec2 outUV1;\n"
+    "varying lowp vec4 outCol;\n"
+    "#if defined(FAST_FOG)\n"
+    "varying lowp vec4 outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "varying lowp float outFog;\n"
+    "uniform lowp vec4 inFogColour;\n"
+    "#endif\n"
+    "#if defined(ALPHA_TEST)\n"
+    "uniform lowp float inAlphaTestValue;\n"
+    "#endif\n"
+    "varying HP vec3 vViewVert;\n"
+    "varying mediump vec2 vClipXY;\n"
+    "void main(void) {\n"
+    "    lowp vec4 alb = texture2D(inSampler0, outUV);\n"
+    "    lowp vec4 lm = texture2D(inSampler1, outUV1);\n"
+    "#if defined(ALPHA_TEST)\n"
+    "#if ALPHA_TEST == 1\n"
+    "    discard;\n"
+    "#elif ALPHA_TEST == 2\n"
+    "    if (alb.a * outCol.a >= inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 3\n"
+    "    if (alb.a * outCol.a != inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 4\n"
+    "    if (alb.a * outCol.a > inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 5\n"
+    "    if (alb.a * outCol.a <= inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 6\n"
+    "    if (alb.a * outCol.a == inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 7\n"
+    "    if (alb.a * outCol.a < inAlphaTestValue) discard;\n"
+    "#endif\n"
+    "#endif\n"
+    "    lowp vec4 base;\n"
+    "#if defined(BLEND) && BLEND == 5\n"
+    "    base = (outCol * alb) * lm * 2.0;\n"
+    "#elif defined(BLEND) && BLEND == 6\n"
+    "    base = (outCol * alb) * lm * 4.0;\n"
+    "#elif defined(BLEND) && BLEND == 2\n"
+    "    base = (outCol * alb) + lm;\n"
+    "#elif defined(BLEND) && BLEND == 1\n"
+    "    base = vec4((outCol * alb).rgb * (1.0 - lm.a) + lm.rgb * lm.a, (outCol * alb).a);\n"
+    "#elif defined(BLEND) && BLEND == 3\n"
+    "    base = lm;\n"
+    "#elif defined(BLEND) && BLEND == 4\n"
+    "    base = (outCol * alb) * vec4(vec3(1.0) - lm.rgb, lm.a);\n"
+    "#else\n"
+    "    base = (outCol * alb) * lm;\n"
+    "#endif\n"
+    "#if defined(BOZ_HAS_DERIV)\n"
+    "    HP vec3 dp1 = dFdx(vViewVert);\n"
+    "    HP vec3 dp2 = dFdy(vViewVert);\n"
+    "    mediump vec2 duv1 = dFdx(outUV);\n"
+    "    mediump vec2 duv2 = dFdy(outUV);\n"
+    "    HP vec3 cN = cross(dp1, dp2);\n"
+    "    HP float cN2 = dot(cN, cN);\n"
+    "    HP vec3 N = (cN2 > 1e-10 && cN2 < 1e12) ? (cN * inversesqrt(cN2)) : vec3(0.0, 0.0, 1.0);\n"
+    "    if (N.z < 0.0) N = -N;\n"
+    "    HP vec3 dp2p = cross(dp2, N);\n"
+    "    HP vec3 dp1p = cross(N, dp1);\n"
+    "    HP vec3 T = dp2p * duv1.x + dp1p * duv2.x;\n"
+    "    HP vec3 B = dp2p * duv1.y + dp1p * duv2.y;\n"
+    "    HP float tbMax = max(dot(T, T), dot(B, B));\n"
+    "    if (tbMax > 1e-8 && tbMax < 1e12) {\n"
+    "        HP float invmax = inversesqrt(tbMax);\n"
+    "        HP vec3 Norig = N;\n"
+    "        if (uHasNormal == 1) {\n"
+    "            mediump vec3 mapN = texture2D(uNormalMap, outUV).xyz * 2.0 - 1.0;\n"
+    "            HP vec3 Nc = T * (mapN.x * invmax) + B * (mapN.y * invmax) + Norig * max(mapN.z, 0.12);\n"
+    "            HP float nc2 = dot(Nc, Nc);\n"
+    "            if (nc2 > 1e-8 && nc2 < 1e12) N = Nc * inversesqrt(nc2);\n"
+    "        } else {\n"
+    "            mediump float hC = dot(alb.rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            mediump float hX = dot(texture2D(inSampler0, outUV + vec2(1.0 / 512.0, 0.0)).rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            mediump float hY = dot(texture2D(inSampler0, outUV + vec2(0.0, 1.0 / 512.0)).rgb, vec3(0.299, 0.587, 0.114));\n"
+    "            HP vec3 bN = normalize(vec3((hC - hX) * 1.4, (hC - hY) * 1.4, 1.0));\n"
+    "            HP vec3 Nc = T * (bN.x * invmax) + B * (bN.y * invmax) + Norig * bN.z;\n"
+    "            HP float nc2 = dot(Nc, Nc);\n"
+    "            if (nc2 > 1e-8 && nc2 < 1e12) N = Nc * inversesqrt(nc2);\n"
+    "        }\n"
+    "    }\n"
+    "    HP vec3 Vraw = vec3(-vClipXY.x * 0.52, -vClipXY.y * 0.30, 1.0);\n"
+    "    HP vec3 V = Vraw * inversesqrt(max(dot(Vraw, Vraw), 1e-6));\n"
+    "    mediump vec3 L = normalize(vec3(0.22, 0.85, 0.48));\n"
+    "    HP vec3 Hraw = L + V;\n"
+    "    HP vec3 H = (dot(Hraw, Hraw) > 1e-6) ? (Hraw * inversesqrt(dot(Hraw, Hraw))) : N;\n"
+    "    mediump float lmLum = dot(lm.rgb, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    mediump float bumpShade = mix(0.93, 1.08, max(dot(N, L), 0.0));\n"
+    "    mediump float specVal = 0.0;\n"
+    "    HP float shininess = 24.0;\n"
+    "    if (uHasSpec == 1) {\n"
+    "        lowp vec4 sm = texture2D(uSpecMap, outUV);\n"
+    "        specVal = dot(sm.rgb, vec3(0.33, 0.50, 0.17));\n"
+    "        shininess = mix(10.0, 56.0, clamp(sm.a, 0.0, 1.0));\n"
+    "    } else {\n"
+    "        mediump float albLum = dot(alb.rgb, vec3(0.299, 0.587, 0.114));\n"
+    "        specVal = 0.22 * smoothstep(0.15, 0.65, albLum);\n"
+    "    }\n"
+    "    mediump float sheenMask = smoothstep(0.12, 0.55, lmLum);\n"
+    "    HP float ndh = clamp(dot(N, H), 0.0, 1.0);\n"
+    "    HP float spec = (ndh > 1e-4) ? (pow(max(ndh, 1e-4), shininess) * specVal * sheenMask) : 0.0;\n"
+    "    base.rgb = base.rgb * mix(1.0, bumpShade, clamp(lmLum * 2.5, 0.15, 1.0)) + lm.rgb * (alb.rgb * 0.5 + 0.15) * spec * 1.15;\n"
+    "#endif\n"
+    "#if defined(FAST_FOG)\n"
+    "    base += outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "    base = mix(base, vec4(inFogColour.xyz, base.a), clamp(outFog, 0.0, 1.0));\n"
+    "#endif\n"
+    "    gl_FragColor = base;\n"
+    "}\n";
+
+static const char *VS_WORLD_LM_MIN =
+    "#ifndef GL_ES\n"
+    "#define lowp\n"
+    "#define mediump\n"
+    "#define highp\n"
+    "#endif\n"
+    "attribute highp vec4 inVert;\n"
+    "uniform highp mat4 inPMVMat;\n"
+    "attribute mediump vec2 inUV0;\n"
+    "uniform mediump vec2 inUVOffset;\n"
+    "uniform mediump vec2 inUVScale;\n"
+    "attribute mediump vec2 inUV1;\n"
+    "uniform mediump vec2 inUV1Scale;\n"
+    "varying mediump vec2 outUV;\n"
+    "varying mediump vec2 outUV1;\n"
+    "#if defined(COL_STREAM)\n"
+    "attribute lowp vec4 inCol;\n"
+    "#else\n"
+    "uniform lowp vec4 inMaterialAmbient;\n"
+    "#endif\n"
+    "varying lowp vec4 outCol;\n"
+    "#if defined(FAST_FOG)\n"
+    "uniform mediump float inFogNear;\n"
+    "uniform mediump float inFogRange;\n"
+    "uniform lowp vec4 inFogColour;\n"
+    "varying lowp vec4 outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "uniform mediump float inFogNear;\n"
+    "uniform mediump float inFogRange;\n"
+    "varying lowp float outFog;\n"
+    "#endif\n"
+    "void main(void) {\n"
+    "    gl_Position = inPMVMat * inVert;\n"
+    "#if defined(FAST_FOG)\n"
+    "    highp float ffr = (abs(inFogRange) > 1e-5) ? inFogRange : 1.0;\n"
+    "    outFogCol = inFogColour * clamp((gl_Position.z - inFogNear) / ffr, 0.0, 1.0);\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "    highp float fr = (abs(inFogRange) > 1e-5) ? inFogRange : 1.0;\n"
+    "    outFog = (gl_Position.z - inFogNear) / fr;\n"
+    "#endif\n"
+    "    outUV = inUV0 * inUVScale + inUVOffset;\n"
+    "    outUV1 = inUV1 * inUV1Scale;\n"
+    "#if defined(COL_STREAM)\n"
+    "    outCol = inCol;\n"
+    "#else\n"
+    "    outCol = inMaterialAmbient;\n"
+    "#endif\n"
+    "}\n";
+
+static const char *FS_WORLD_LM_MIN =
+    "#ifdef GL_ES\n"
+    "precision mediump float;\n"
+    "#else\n"
+    "#define lowp\n"
+    "#define mediump\n"
+    "#define highp\n"
+    "#endif\n"
+    "uniform sampler2D inSampler0;\n"
+    "uniform sampler2D inSampler1;\n"
+    "varying mediump vec2 outUV;\n"
+    "varying mediump vec2 outUV1;\n"
+    "varying lowp vec4 outCol;\n"
+    "#if defined(FAST_FOG)\n"
+    "varying lowp vec4 outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "varying lowp float outFog;\n"
+    "uniform lowp vec4 inFogColour;\n"
+    "#endif\n"
+    "#if defined(ALPHA_TEST)\n"
+    "uniform lowp float inAlphaTestValue;\n"
+    "#endif\n"
+    "void main(void) {\n"
+    "    lowp vec4 alb = texture2D(inSampler0, outUV);\n"
+    "    lowp vec4 lm = texture2D(inSampler1, outUV1);\n"
+    "#if defined(ALPHA_TEST)\n"
+    "#if ALPHA_TEST == 1\n"
+    "    discard;\n"
+    "#elif ALPHA_TEST == 2\n"
+    "    if (alb.a * outCol.a >= inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 3\n"
+    "    if (alb.a * outCol.a != inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 4\n"
+    "    if (alb.a * outCol.a > inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 5\n"
+    "    if (alb.a * outCol.a <= inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 6\n"
+    "    if (alb.a * outCol.a == inAlphaTestValue) discard;\n"
+    "#elif ALPHA_TEST == 7\n"
+    "    if (alb.a * outCol.a < inAlphaTestValue) discard;\n"
+    "#endif\n"
+    "#endif\n"
+    "    lowp vec4 base;\n"
+    "#if defined(BLEND) && BLEND == 5\n"
+    "    base = (outCol * alb) * lm * 2.0;\n"
+    "#elif defined(BLEND) && BLEND == 6\n"
+    "    base = (outCol * alb) * lm * 4.0;\n"
+    "#elif defined(BLEND) && BLEND == 2\n"
+    "    base = (outCol * alb) + lm;\n"
+    "#elif defined(BLEND) && BLEND == 1\n"
+    "    base = vec4((outCol * alb).rgb * (1.0 - lm.a) + lm.rgb * lm.a, (outCol * alb).a);\n"
+    "#elif defined(BLEND) && BLEND == 3\n"
+    "    base = lm;\n"
+    "#elif defined(BLEND) && BLEND == 4\n"
+    "    base = (outCol * alb) * vec4(vec3(1.0) - lm.rgb, lm.a);\n"
+    "#else\n"
+    "    base = (outCol * alb) * lm;\n"
+    "#endif\n"
+    "#if defined(FAST_FOG)\n"
+    "    base += outFogCol;\n"
+    "#endif\n"
+    "#if defined(FOG)\n"
+    "    base = mix(base, vec4(inFogColour.xyz, base.a), clamp(outFog, 0.0, 1.0));\n"
+    "#endif\n"
+    "    gl_FragColor = base;\n"
+    "}\n";
+
+static void free_shader_entry(struct tracked_shader *s) {
+    free(s->orig_src);
+    free(s->defs_src);
+    s->orig_src = NULL;
+    s->defs_src = NULL;
+    s->id = 0;
+    s->role = SHAD_NONE;
+    s->fallback_stage = 0;
+}
+
 static GLuint SHIM_GL_APIENTRY shim_glCreateShader(GLenum type) {
     GLuint id = g_real_gl.CreateShader ? g_real_gl.CreateShader(type) : 0;
     if (id) {
         for (int i = 0; i < MAX_SHADERS; ++i) {
             if (g_shaders[i].id == 0 || g_shaders[i].id == id) {
-                free(g_shaders[i].orig_src);
-                g_shaders[i].orig_src = NULL;
+                free_shader_entry(&g_shaders[i]);
                 g_shaders[i].id = id;
                 g_shaders[i].type = type;
-                g_shaders[i].role = SHAD_NONE;
                 break;
             }
         }
@@ -471,10 +830,7 @@ static GLuint SHIM_GL_APIENTRY shim_glCreateShader(GLenum type) {
 static void SHIM_GL_APIENTRY shim_glDeleteShader(GLuint shader) {
     int si = find_shader_idx(shader);
     if (si >= 0) {
-        free(g_shaders[si].orig_src);
-        g_shaders[si].orig_src = NULL;
-        g_shaders[si].id = 0;
-        g_shaders[si].role = SHAD_NONE;
+        free_shader_entry(&g_shaders[si]);
     }
     if (g_real_gl.DeleteShader) {
         g_real_gl.DeleteShader(shader);
@@ -527,22 +883,42 @@ static void SHIM_GL_APIENTRY shim_glShaderSource(GLuint shader, GLsizei count,
         int has_norm = strstr(src, "#define NORM_STREAM") != NULL;
         int has_lit = strstr(src, "#define LIGHT_DIFFUSE") != NULL ||
                       strstr(src, "#define LIGHT_SPECULAR") != NULL;
+        int has_lm = strstr(src, "#define TEX0") != NULL && strstr(src, "#define TEX1") != NULL &&
+                     strstr(src, "#define UV0_STREAM") != NULL &&
+                     strstr(src, "#define UV1_STREAM") != NULL;
         if (has_skin && has_norm && has_lit) {
             role = SHAD_VIEWMODEL_3D;
+        } else if (!has_skin && has_lm) {
+            role = SHAD_WORLD_LM_3D;
+        }
+    }
+    if (role == SHAD_NONE && strncmp(src, "//ReplaceGXShaderVertex", 23) == 0) {
+        if (strstr(src, "#define SKINWEIGHT_STREAM") == NULL &&
+            strstr(src, "#define UV0_STREAM") != NULL &&
+            strstr(src, "#define UV1_STREAM") != NULL) {
+            role = SHAD_WORLD_LM_3D;
         }
     }
 
     if (si >= 0) {
         free(g_shaders[si].orig_src);
+        free(g_shaders[si].defs_src);
         g_shaders[si].orig_src = (role != SHAD_NONE) ? strdup(src) : NULL;
+        g_shaders[si].defs_src = NULL;
         g_shaders[si].role = role;
+        g_shaders[si].fallback_stage = 0;
+        is_frag = (g_shaders[si].type == SHIM_GL_FRAGMENT_SHADER);
     }
 
-    if (role == SHAD_VIEWMODEL_3D) {
+    if (role == SHAD_VIEWMODEL_3D || role == SHAD_WORLD_LM_3D) {
         char *defs = extract_replace_defines(src);
         int is_perf = (g_glshim_tier == BOZ_TIER_PERF);
-        const char *body = is_frag ? FS_VIEWMODEL_BODY : VS_VIEWMODEL_BODY;
-        int need_deriv = is_frag && has_deriv_support();
+        const char *body = (role == SHAD_VIEWMODEL_3D)
+                               ? (is_frag ? FS_VIEWMODEL_BODY : VS_VIEWMODEL_BODY)
+                               : (is_perf ? (is_frag ? FS_WORLD_LM_MIN : VS_WORLD_LM_MIN)
+                                          : (is_frag ? FS_WORLD_LM_BODY : VS_WORLD_LM_BODY));
+        int need_deriv = is_frag && has_deriv_support() &&
+                         !(is_perf && role == SHAD_WORLD_LM_3D);
         const char *ext = need_deriv
                               ? "#ifdef GL_ES\n#extension GL_OES_standard_derivatives : enable\n"
                                 "#endif\n#define BOZ_HAS_DERIV 1\n"
@@ -555,10 +931,15 @@ static void SHIM_GL_APIENTRY shim_glShaderSource(GLuint shader, GLsizei count,
             snprintf(patched, new_len, "%s%s%s%s", ext, perf_def, defs ? defs : "", body);
             const char *pptr = patched;
             g_real_gl.ShaderSource(shader, 1, &pptr, NULL);
-            glshim_log(BOZ_GFX_LOG_INFO, "Injected viewmodel %s shader (id=%u deriv=%d tier=%s)",
+            glshim_log(BOZ_GFX_LOG_INFO, "Injected %s %s shader (id=%u deriv=%d tier=%s)",
+                       role == SHAD_VIEWMODEL_3D ? "viewmodel" : "world_lm",
                        is_frag ? "FS" : "VS", shader, need_deriv, is_perf ? "PERF" : "HIGH");
             free(patched);
-            free(defs);
+            if (si >= 0) {
+                g_shaders[si].defs_src = defs;
+            } else {
+                free(defs);
+            }
             free(src);
             return;
         }
@@ -570,6 +951,23 @@ static void SHIM_GL_APIENTRY shim_glShaderSource(GLuint shader, GLsizei count,
     free(src);
 }
 
+static bool apply_world_lm_min_source(GLuint shader, int is_frag, const char *defs) {
+    if (!g_real_gl.ShaderSource) {
+        return false;
+    }
+    const char *body = is_frag ? FS_WORLD_LM_MIN : VS_WORLD_LM_MIN;
+    size_t n = (defs ? strlen(defs) : 0u) + strlen(body) + 8u;
+    char *buf = malloc(n);
+    if (!buf) {
+        return false;
+    }
+    snprintf(buf, n, "%s%s", defs ? defs : "", body);
+    const char *p = buf;
+    g_real_gl.ShaderSource(shader, 1, &p, NULL);
+    free(buf);
+    return true;
+}
+
 static void revert_shader_to_orig_and_compile(GLuint shader) {
     int si = find_shader_idx(shader);
     if (si < 0 || !g_shaders[si].orig_src || !g_real_gl.ShaderSource ||
@@ -579,6 +977,7 @@ static void revert_shader_to_orig_and_compile(GLuint shader) {
     const char *orig_ptr = g_shaders[si].orig_src;
     g_real_gl.ShaderSource(shader, 1, &orig_ptr, NULL);
     g_real_gl.CompileShader(shader);
+    g_shaders[si].fallback_stage = 2;
     g_shaders[si].role = SHAD_NONE;
 }
 
@@ -604,8 +1003,19 @@ static void SHIM_GL_APIENTRY shim_glCompileShader(GLuint shader) {
     if (g_real_gl.GetShaderInfoLog) {
         g_real_gl.GetShaderInfoLog(shader, (GLsizei)(sizeof(slog) - 1u), NULL, slog);
     }
-    glshim_log(BOZ_GFX_LOG_WARN, "Shader %u compile failed (%s); reverting to stock shader",
-               shader, slog);
+    glshim_log(BOZ_GFX_LOG_WARN, "Shader %u compile failed (%s); falling back", shader, slog);
+    if (g_shaders[si].role == SHAD_WORLD_LM_3D && g_shaders[si].fallback_stage == 0) {
+        int is_frag = (g_shaders[si].type == SHIM_GL_FRAGMENT_SHADER);
+        g_shaders[si].fallback_stage = 1;
+        if (apply_world_lm_min_source(shader, is_frag, g_shaders[si].defs_src)) {
+            g_real_gl.CompileShader(shader);
+            ok = 0;
+            g_real_gl.GetShaderiv(shader, SHIM_GL_COMPILE_STATUS, &ok);
+            if (ok) {
+                return;
+            }
+        }
+    }
     revert_shader_to_orig_and_compile(shader);
 }
 
@@ -701,7 +1111,7 @@ static void SHIM_GL_APIENTRY shim_glUseProgram(GLuint program) {
 
 void glshim_shaders_on_draw(void) {
     int pi = find_prog_idx(g_glshim_state.cur_prog);
-    if (pi < 0 || g_progs[pi].role != SHAD_VIEWMODEL_3D) {
+    if (pi < 0 || g_progs[pi].role == SHAD_NONE) {
         return;
     }
     if (!g_progs[pi].samplers_init && g_real_gl.Uniform1i) {
@@ -727,23 +1137,25 @@ void glshim_shaders_on_draw(void) {
         g_real_gl.Uniform1i(g_progs[pi].u_has_s, hs);
         g_progs[pi].last_has_s = hs;
     }
-    if (g_progs[pi].u_skin_mode >= 0) {
-        int skin_mode = (g_glshim_state.in_viewmodel_pass && (hn || hs)) ? 1 : 0;
+    if (g_progs[pi].role == SHAD_VIEWMODEL_3D && g_progs[pi].u_skin_mode >= 0) {
+        int skin_mode = 0;
+        if (g_glshim_state.in_viewmodel_pass) {
+            skin_mode = glshim_textures_is_arms(g_glshim_state.bound_tex[0]) ? 2 : 1;
+        }
         if (g_progs[pi].last_skin_mode != skin_mode) {
             g_real_gl.Uniform1i(g_progs[pi].u_skin_mode, skin_mode);
             g_progs[pi].last_skin_mode = skin_mode;
         }
-        if (skin_mode && !g_vm_pbr_logged) {
+        if (skin_mode == 1 && !g_vm_pbr_logged) {
             g_vm_pbr_logged = 1;
             glshim_log(BOZ_GFX_LOG_INFO,
                        "Viewmodel PBR draw active (prog=%u tex=%u n=%d s=%d uSkinMode=1)",
                        g_glshim_state.cur_prog, g_glshim_state.bound_tex[0], hn, hs);
-        } else if (g_glshim_state.in_viewmodel_pass && !(hn || hs) && !g_vm_missing_comp_logged) {
-            g_vm_missing_comp_logged = 1;
-            glshim_log(BOZ_GFX_LOG_INFO,
-                       "Viewmodel pass draw without companion maps (prog=%u tex=%u)",
-                       g_glshim_state.cur_prog, g_glshim_state.bound_tex[0]);
         }
+    } else if (g_progs[pi].role == SHAD_WORLD_LM_3D && (hn || hs) && !g_world_pbr_logged) {
+        g_world_pbr_logged = 1;
+        glshim_log(BOZ_GFX_LOG_INFO, "World PBR draw active (prog=%u tex=%u n=%d s=%d)",
+                   g_glshim_state.cur_prog, g_glshim_state.bound_tex[0], hn, hs);
     }
 }
 
@@ -777,12 +1189,9 @@ void *glshim_shaders_lookup(const char *symbol) {
 
 void glshim_shaders_shutdown(void) {
     for (int i = 0; i < MAX_SHADERS; ++i) {
-        free(g_shaders[i].orig_src);
-        g_shaders[i].orig_src = NULL;
-        g_shaders[i].id = 0;
-        g_shaders[i].role = SHAD_NONE;
+        free_shader_entry(&g_shaders[i]);
     }
     memset(g_progs, 0, sizeof(g_progs));
     g_vm_pbr_logged = 0;
-    g_vm_missing_comp_logged = 0;
+    g_world_pbr_logged = 0;
 }

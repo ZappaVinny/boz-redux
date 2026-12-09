@@ -30,6 +30,7 @@ enum {
     TEX_FLAG_MIPMAPPED = 1 << 0,
     TEX_FLAG_3D_CANDIDATE = 1 << 1,
     TEX_FLAG_OVERRIDDEN = 1 << 2,
+    TEX_FLAG_ARMS = 1 << 3,
 };
 
 struct tex_entry {
@@ -55,6 +56,7 @@ static size_t g_companion_count;
 static int g_aniso_checked;
 static GLfloat g_aniso_target = 1.0f;
 static int g_has_any_companions;
+static GLint g_rgba_internal_fmt;
 
 static inline uint32_t hash_tex_id(GLuint id) {
     return id * 2654435761u;
@@ -260,6 +262,27 @@ static inline int is_mipmap_filter(GLint param) {
            param <= (GLint)SHIM_GL_LINEAR_MIPMAP_LINEAR;
 }
 
+static GLint internal_rgba_format(void) {
+    if (g_rgba_internal_fmt == 0) {
+        const char *ver = g_real_gl.GetString
+                              ? (const char *)g_real_gl.GetString(SHIM_GL_VERSION)
+                              : NULL;
+        if (ver && (!strstr(ver, "OpenGL ES") || strstr(ver, "OpenGL ES 3.") != NULL)) {
+            g_rgba_internal_fmt = (GLint)SHIM_GL_RGBA8;
+        } else {
+            g_rgba_internal_fmt = (GLint)SHIM_GL_RGBA;
+        }
+    }
+    return g_rgba_internal_fmt;
+}
+
+static bool is_arms_tex_hash(uint64_t h) {
+    return h == 0x8c3e0ae32a2e08c4ULL || h == 0xb9ebd5d43a89947fULL ||
+           h == 0x1e1182f80ce1620eULL || h == 0xce2b8672215feb73ULL ||
+           h == 0x653d13eb3fa5917eULL || h == 0x779c6760276cac01ULL ||
+           h == 0xd028e8a7bc85e252ULL || h == 0x9736002c1c9ed9fdULL;
+}
+
 static uint64_t fnv1a_64(const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
     uint64_t h = 14695981039346656037ULL;
@@ -287,7 +310,7 @@ static GLuint upload_png_companion(const char *path) {
     if (t) {
         record_companion_id(t);
         g_real_gl.BindTexture(SHIM_GL_TEXTURE_2D, t);
-        g_real_gl.TexImage2D(SHIM_GL_TEXTURE_2D, 0, SHIM_GL_RGBA, w, h, 0, SHIM_GL_RGBA,
+        g_real_gl.TexImage2D(SHIM_GL_TEXTURE_2D, 0, internal_rgba_format(), w, h, 0, SHIM_GL_RGBA,
                              SHIM_GL_UNSIGNED_BYTE, px);
         if (g_real_gl.GenerateMipmap) {
             g_real_gl.GenerateMipmap(SHIM_GL_TEXTURE_2D);
@@ -356,8 +379,8 @@ static bool try_replace_hd_diffuse(GLenum target, struct tex_entry *e, uint64_t 
     if (!px) {
         return false;
     }
-    g_real_gl.TexImage2D(target, 0, SHIM_GL_RGBA, nw, nh, 0, SHIM_GL_RGBA, SHIM_GL_UNSIGNED_BYTE,
-                         px);
+    g_real_gl.TexImage2D(target, 0, internal_rgba_format(), nw, nh, 0, SHIM_GL_RGBA,
+                         SHIM_GL_UNSIGNED_BYTE, px);
     if (g_real_gl.GenerateMipmap) {
         g_real_gl.GenerateMipmap(target);
     }
@@ -410,6 +433,23 @@ static void SHIM_GL_APIENTRY shim_glDeleteTextures(GLsizei n, const GLuint *text
     }
 }
 
+static void prepare_level0_entry(struct tex_entry *e, GLsizei width, GLsizei height, uint64_t hash) {
+    bool hash_changed = (e->hash != hash);
+    if (hash_changed) {
+        release_companion_maps(e);
+        e->flags = 0;
+        e->hash = hash;
+    }
+    e->width = (uint16_t)width;
+    e->height = (uint16_t)height;
+    if (is_arms_tex_hash(hash)) {
+        e->flags |= TEX_FLAG_ARMS;
+    }
+    if (hash_changed) {
+        load_companion_maps(e, hash);
+    }
+}
+
 static void SHIM_GL_APIENTRY shim_glTexImage2D(GLenum target, GLint level, GLint internalformat,
                                               GLsizei width, GLsizei height, GLint border,
                                               GLenum format, GLenum type, const void *pixels) {
@@ -429,14 +469,7 @@ static void SHIM_GL_APIENTRY shim_glTexImage2D(GLenum target, GLint level, GLint
                              : ((format == SHIM_GL_RGBA) ? 4u : (format == SHIM_GL_RGB ? 3u : 2u));
             size_t sz = (size_t)width * (size_t)height * bpp;
             uint64_t hash = fnv1a_64(pixels, sz);
-            if (e->hash != hash) {
-                release_companion_maps(e);
-                e->flags = 0;
-            }
-            e->hash = hash;
-            e->width = (uint16_t)width;
-            e->height = (uint16_t)height;
-            load_companion_maps(e, hash);
+            prepare_level0_entry(e, width, height, hash);
             if (try_replace_hd_diffuse(target, e, hash, width, height, "TEX2D")) {
                 return;
             }
@@ -457,6 +490,22 @@ static void SHIM_GL_APIENTRY shim_glTexImage2D(GLenum target, GLint level, GLint
     }
 }
 
+static void SHIM_GL_APIENTRY shim_glTexSubImage2D(GLenum target, GLint level, GLint xoffset,
+                                                 GLint yoffset, GLsizei width, GLsizei height,
+                                                 GLenum format, GLenum type, const void *pixels) {
+    if (target == SHIM_GL_TEXTURE_2D) {
+        GLuint tex = current_tex2d();
+        struct tex_entry *e = (tex != 0 && !is_companion_tex(tex)) ? tex_find(tex, false) : NULL;
+        if (e && (e->flags & TEX_FLAG_OVERRIDDEN)) {
+            return;
+        }
+    }
+    if (g_real_gl.TexSubImage2D) {
+        g_real_gl.TexSubImage2D(target, level, xoffset, yoffset, width, height, format, type,
+                                pixels);
+    }
+}
+
 static void SHIM_GL_APIENTRY shim_glCompressedTexImage2D(GLenum target, GLint level,
                                                         GLenum internalformat, GLsizei width,
                                                         GLsizei height, GLint border,
@@ -470,14 +519,7 @@ static void SHIM_GL_APIENTRY shim_glCompressedTexImage2D(GLenum target, GLint le
         }
         if (e && level == 0 && width >= 16 && height >= 16 && data && image_size > 0) {
             uint64_t hash = fnv1a_64(data, (size_t)image_size);
-            if (e->hash != hash) {
-                release_companion_maps(e);
-                e->flags = 0;
-            }
-            e->hash = hash;
-            e->width = (uint16_t)width;
-            e->height = (uint16_t)height;
-            load_companion_maps(e, hash);
+            prepare_level0_entry(e, width, height, hash);
             if (try_replace_hd_diffuse(target, e, hash, width, height, "ETC")) {
                 return;
             }
@@ -495,6 +537,24 @@ static void SHIM_GL_APIENTRY shim_glCompressedTexImage2D(GLenum target, GLint le
             e->flags |= TEX_FLAG_3D_CANDIDATE;
             apply_aniso_on_bound(target);
         }
+    }
+}
+
+static void SHIM_GL_APIENTRY shim_glCompressedTexSubImage2D(GLenum target, GLint level,
+                                                           GLint xoffset, GLint yoffset,
+                                                           GLsizei width, GLsizei height,
+                                                           GLenum format, GLsizei image_size,
+                                                           const void *data) {
+    if (target == SHIM_GL_TEXTURE_2D) {
+        GLuint tex = current_tex2d();
+        struct tex_entry *e = (tex != 0 && !is_companion_tex(tex)) ? tex_find(tex, false) : NULL;
+        if (e && (e->flags & TEX_FLAG_OVERRIDDEN)) {
+            return;
+        }
+    }
+    if (g_real_gl.CompressedTexSubImage2D) {
+        g_real_gl.CompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format,
+                                          image_size, data);
     }
 }
 
@@ -632,6 +692,14 @@ void glshim_textures_bind_companions(int *out_has_n, int *out_has_s) {
     *out_has_s = hs;
 }
 
+bool glshim_textures_is_arms(GLuint tex) {
+    if (!tex || is_companion_tex(tex)) {
+        return false;
+    }
+    struct tex_entry *e = tex_find(tex, false);
+    return e && (e->flags & TEX_FLAG_ARMS) != 0;
+}
+
 void glshim_textures_resync(void) {
     if (!g_real_gl.GetIntegerv) {
         return;
@@ -667,8 +735,14 @@ void *glshim_textures_lookup(const char *symbol) {
     if (strcmp(symbol, "glTexImage2D") == 0) {
         return (void *)(uintptr_t)&shim_glTexImage2D;
     }
+    if (strcmp(symbol, "glTexSubImage2D") == 0) {
+        return (void *)(uintptr_t)&shim_glTexSubImage2D;
+    }
     if (strcmp(symbol, "glCompressedTexImage2D") == 0) {
         return (void *)(uintptr_t)&shim_glCompressedTexImage2D;
+    }
+    if (strcmp(symbol, "glCompressedTexSubImage2D") == 0) {
+        return (void *)(uintptr_t)&shim_glCompressedTexSubImage2D;
     }
     if (strcmp(symbol, "glGenerateMipmap") == 0) {
         return (void *)(uintptr_t)&shim_glGenerateMipmap;
@@ -704,4 +778,5 @@ void glshim_textures_shutdown(void) {
     g_aniso_checked = 0;
     g_aniso_target = 1.0f;
     g_has_any_companions = 0;
+    g_rgba_internal_fmt = 0;
 }

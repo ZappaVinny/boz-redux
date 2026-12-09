@@ -130,7 +130,9 @@ static void resolve_real_functions(void) {
     R_GL(TexParameteriv, "glTexParameteriv");
     R_GL(TexParameterfv, "glTexParameterfv");
     R_GL(TexImage2D, "glTexImage2D");
+    R_GL(TexSubImage2D, "glTexSubImage2D");
     R_GL(CompressedTexImage2D, "glCompressedTexImage2D");
+    R_GL(CompressedTexSubImage2D, "glCompressedTexSubImage2D");
     R_GL(GenerateMipmap, "glGenerateMipmap");
 
     R_GL(GetString, "glGetString");
@@ -411,7 +413,8 @@ static void SHIM_GL_APIENTRY shim_glClear(GLbitfield mask) {
             }
             g_glshim_state.world_3d_draws = 0;
             g_glshim_state.in_viewmodel_pass = 1;
-        } else if (!g_glshim_state.has_scene_fbo || g_glshim_state.world_3d_draws == 0) {
+        } else if (!g_glshim_state.has_scene_fbo ||
+                   (!g_glshim_state.in_viewmodel_pass && g_glshim_state.world_3d_draws == 0)) {
             /* Recover scene FBO if scaling switched FBOs after an early clear or frame skips color clear. */
             g_glshim_state.scene_fbo = g_glshim_state.bound_draw_fbo;
             g_glshim_state.has_scene_fbo = 1;

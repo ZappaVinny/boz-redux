@@ -28,6 +28,7 @@ typedef int GLfixed;
 enum {
     SHIM_GL_TEXTURE_2D = 0x0DE1u,
     SHIM_GL_TEXTURE0 = 0x84C0u,
+    SHIM_GL_TEXTURE1 = 0x84C1u,
     SHIM_GL_TEXTURE2 = 0x84C2u,
     SHIM_GL_TEXTURE3 = 0x84C3u,
     SHIM_GL_ACTIVE_TEXTURE = 0x84E0u,
@@ -51,6 +52,7 @@ enum {
     SHIM_GL_EXTENSIONS = 0x1F03u,
     SHIM_GL_RGB = 0x1907u,
     SHIM_GL_RGBA = 0x1908u,
+    SHIM_GL_RGBA8 = 0x8058u,
     SHIM_GL_UNSIGNED_BYTE = 0x1401u,
     SHIM_GL_UNSIGNED_SHORT_4_4_4_4 = 0x8033u,
     SHIM_GL_UNSIGNED_SHORT_5_5_5_1 = 0x8034u,
@@ -114,8 +116,12 @@ struct glshim_real_gl {
     void (SHIM_GL_APIENTRY *TexParameterfv)(GLenum, GLenum, const GLfloat *);
     void (SHIM_GL_APIENTRY *TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum,
                                         GLenum, const void *);
+    void (SHIM_GL_APIENTRY *TexSubImage2D)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum,
+                                           GLenum, const void *);
     void (SHIM_GL_APIENTRY *CompressedTexImage2D)(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint,
                                                   GLsizei, const void *);
+    void (SHIM_GL_APIENTRY *CompressedTexSubImage2D)(GLenum, GLint, GLint, GLint, GLsizei, GLsizei,
+                                                     GLenum, GLsizei, const void *);
     void (SHIM_GL_APIENTRY *GenerateMipmap)(GLenum);
 
     const unsigned char *(SHIM_GL_APIENTRY *GetString)(GLenum);
@@ -199,6 +205,7 @@ void glshim_init_gpu_tier_once(void);
 
 void *glshim_textures_lookup(const char *symbol);
 void glshim_textures_bind_companions(int *out_has_n, int *out_has_s);
+bool glshim_textures_is_arms(GLuint tex);
 void glshim_textures_resync(void);
 void glshim_textures_shutdown(void);
 

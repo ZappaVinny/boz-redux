@@ -670,15 +670,18 @@ static void test_glshim_plugin(void) {
     /* Simulate world pass -> depth clear -> viewmodel pass. */
     p_clear(0x4100u);
     p_bind_tex(0x0DE1u, 11u);
-    for (int i = 0; i < 10; ++i) {
+    /* Before depth clear (world pass), viewmodel shader stays at uSkinMode = 0. */
+    p_draw_elems(4u, 12, 0x1403u, NULL);
+    assert(g_mock_uniform_vals[2] == 0 && g_mock_uniform_vals[4] == 0);
+    for (int i = 0; i < 9; ++i) {
         p_draw_elems(4u, 12, 0x1403u, NULL);
     }
     p_clear(0x0100u); /* triggers in_viewmodel_pass = 1 */
 
-    /* Draw with texture #11 (no companion maps): uSkinMode = 0, uHasNormal = 0. */
+    /* Draw with texture #11 (no companion maps): procedural PBR fallback activates (uSkinMode = 1, uHasNormal = 0). */
     p_bind_tex(0x0DE1u, 11u);
     p_draw_elems(4u, 12, 0x1403u, NULL);
-    assert(g_mock_uniform_vals[2] == 0 && g_mock_uniform_vals[4] == 0);
+    assert(g_mock_uniform_vals[2] == 0 && g_mock_uniform_vals[4] == 1);
 
     /* Draw with texture #12 (has _n.png): uHasNormal = 1, uSkinMode = 1, zero per-frame hashing. */
     int calls_before_draws = g_mock_find_tex_calls;
@@ -687,6 +690,28 @@ static void test_glshim_plugin(void) {
     p_draw_elems(4u, 12, 0x1403u, NULL);
     assert(g_mock_uniform_vals[2] == 1 && g_mock_uniform_vals[4] == 1);
     assert(g_mock_find_tex_calls == calls_before_draws);
+
+    /* Compile & link injected world lightmapped shader; verify companion normal map binds on draw. */
+    const char *wlm_vs = "//ReplaceGXShaderVertex\n#define UV0_STREAM 1\n"
+                         "#define UV1_STREAM 1\nvoid main() {}\n";
+    const char *wlm_fs = "//ReplaceGXShaderFragment\n#define FRAGMENT 1\n#define TEX0 1\n"
+                         "#define TEX1 1\n#define UV0_STREAM 1\n#define UV1_STREAM 1\nvoid main() {}\n";
+    unsigned int wvs = p_create_sh(0x8B31u);
+    unsigned int wfs = p_create_sh(0x8B30u);
+    p_sh_src(wvs, 1, &wlm_vs, NULL);
+    p_comp_sh(wvs);
+    p_sh_src(wfs, 1, &wlm_fs, NULL);
+    p_comp_sh(wfs);
+    assert(strstr(g_mock_last_shader_src, "uNormalMap") != NULL);
+    unsigned int wprog = p_create_prog();
+    p_attach_sh(wprog, wvs);
+    p_attach_sh(wprog, wfs);
+    p_link_prog(wprog);
+    p_use_prog(wprog);
+    p_bind_tex(0x0DE1u, 12u);
+    p_draw_elems(4u, 12, 0x1403u, NULL);
+    assert(g_mock_uniform_vals[2] == 1);
+    assert(strstr(g_mock_logs, "World PBR draw active") != NULL);
 
     /* Graceful fallback on shader compile failure: reverts to stock source cleanly. */
     g_mock_fail_next_compile = 1;
