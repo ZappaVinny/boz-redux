@@ -153,6 +153,12 @@ __attribute__((weak)) bool native_input_aiming(void) {
     return false;
 }
 
+__attribute__((weak)) void native_input_test_move(bool on, float x, float y) {
+    (void)on;
+    (void)x;
+    (void)y;
+}
+
 /* No CPU in these tests: host functions are called directly, at their own address. */
 uint32_t arm_emu_guest_fn(const void *fn) {
     return (uint32_t)(uintptr_t)fn;
