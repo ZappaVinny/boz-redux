@@ -720,6 +720,16 @@ static int api_test_finger(lua_State *state) {
     return 0;
 }
 
+/* test.move(x, y): hold the move stick (x right, y back, as the keys); test.move() lets go. */
+static int api_test_move(lua_State *state) {
+    if (lua_isnoneornil(state, 1)) {
+        native_input_test_move(false, 0, 0);
+    } else {
+        native_input_test_move(true, (float)luaL_checknumber(state, 1), (float)luaL_checknumber(state, 2));
+    }
+    return 0;
+}
+
 static int api_test_screenshot(lua_State *state) {
     lua_pushboolean(state, test_mode_request_screenshot(luaL_checkstring(state, 1)));
     return 1;
@@ -765,6 +775,7 @@ static void run_test(void) {
     int env = lua_gettop(L);
     static const luaL_Reg functions[] = {{"finish", api_test_finish},
                                          {"finger", api_test_finger},
+                                         {"move", api_test_move},
                                          {"screenshot", api_test_screenshot},
                                          {"errors", api_test_errors},
                                          {NULL, NULL}};

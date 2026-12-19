@@ -115,6 +115,8 @@ static bool g_invert_y;
 static float g_move_x, g_move_y;
 static bool g_move_sprint;
 static bool g_move_sent;             /* the last move event was non-zero */
+static bool g_test_move;             /* BOZ Test holds the stick (native_input_test_move) */
+static float g_test_move_x, g_test_move_y;
 
 static bool g_down[NATIVE_ACTION_COUNT];
 
@@ -237,7 +239,9 @@ static void on_pad_update(struct arm_emu_regs *regs, void *user) {
     if (read_u32(regs->r[0] + PAD_INDEX) != 0) {
         return;
     }
-    float length = sqrtf(g_move_x * g_move_x + g_move_y * g_move_y);
+    float move_x = g_test_move ? g_test_move_x : g_move_x;
+    float move_y = g_test_move ? g_test_move_y : g_move_y;
+    float length = sqrtf(move_x * move_x + move_y * move_y);
     if (length < 0.001f) {
         if (g_move_sent) {
             send_analog_stick(0, 0, 0, 0, 0);  /* what the pad sends when the finger lifts */
@@ -245,7 +249,7 @@ static void on_pad_update(struct arm_emu_regs *regs, void *user) {
         }
         return;
     }
-    float x = g_move_x / length, y = g_move_y / length;
+    float x = move_x / length, y = move_y / length;
     float magnitude = length > 1.0f ? 1.0f : length;
     send_analog_stick(atan2f(y, x), magnitude, g_move_sprint ? SPRINT_FRACTION : WALK_FRACTION, x,
                       y);
@@ -357,6 +361,12 @@ enum native_match native_input_match(void) {
 void native_input_look(float dx, float dy) {
     g_look_dx += dx;
     g_look_dy += dy;
+}
+
+void native_input_test_move(bool on, float x, float y) {
+    g_test_move = on;
+    g_test_move_x = x;
+    g_test_move_y = y;
 }
 
 void native_input_move(float x, float y, bool sprint) {

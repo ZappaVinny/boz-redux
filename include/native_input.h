@@ -48,6 +48,10 @@ void native_input_look(float dx, float dy);
  * frame while non-zero. */
 void native_input_move(float x, float y, bool sprint);
 
+/* BOZ Test: hold the move stick at x, y (as native_input_move) in place of the keys; off lets
+ * the keys move again. */
+void native_input_test_move(bool on, float x, float y);
+
 /* Action names as Lua sees them ("shoot", "aim", ...), and back; -1 for an unknown name. */
 const char *native_input_action_name(enum native_action action);
 int native_input_action_from_name(const char *name);

@@ -1,6 +1,7 @@
 -- BOZ Test harness: built into the client and run before a test script (--test FILE), in the
 -- test's environment (whose globals fall back to its mod's). The client gives `test` its
--- primitives (finish, finger, screenshot, errors, role, file, out); this adds the steps.
+-- primitives (finish, finger, move, screenshot, errors, role, file, out); this adds the steps.
+-- test.move(x, y) holds the move stick (x right, y back, as the keys); test.move() lets go.
 --
 --   test.start_map("kino", {UnlimitedHealth = true})
 --   test.step("the match starts", function()
