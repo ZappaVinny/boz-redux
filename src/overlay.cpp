@@ -17,7 +17,7 @@
 extern "C" {
 #include "lauxlib.h"
 #include "lua.h"
-void *lookup_gl(const char *symbol);
+void *lookup_real_gl(const char *symbol);
 }
 
 #include <cfloat>
@@ -159,7 +159,7 @@ GLint g_loc_texture, g_loc_proj;
 enum { ATTRIB_POSITION = 0, ATTRIB_UV = 1, ATTRIB_COLOR = 2, ATTRIB_COUNT = 3 };
 
 template <typename T> bool load(T &slot, const char *name, bool required = true) {
-    slot = reinterpret_cast<T>(lookup_gl(name));
+    slot = reinterpret_cast<T>(lookup_real_gl(name));
     if (!slot && required) {
         std::fprintf(stderr, "[overlay] missing GL function %s\n", name);
         return false;

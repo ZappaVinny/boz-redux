@@ -1,4 +1,5 @@
 #include "test_mode.h"
+#include "gfx_driver.h"
 #include "s3e_host_internal.h"
 #include "platform/platform.h"
 
@@ -765,6 +766,9 @@ static uint32_t host_eglGetProcAddress(const char *procname) {
         return 0;
     }
     void *fn = s3e_gl_wrapped_proc(procname);
+    if (!fn && gfx_driver_is_active() && strncmp(procname, "gl", 2) == 0) {
+        fn = gfx_driver_lookup_gl(procname);
+    }
     if (!fn) {
         void *egl = egl_backend_resolve(procname);
         fn = egl ? egl : egl_backend_get_proc_address(procname);
@@ -999,6 +1003,7 @@ static EGLBoolean host_eglSwapBuffers(EGLDisplay display, EGLSurface surface) {
     } else {
         scale_restore_binding();
     }
+    gfx_driver_on_frame_end();
     pace_frame();
     return result;
 }

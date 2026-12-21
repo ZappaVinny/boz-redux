@@ -14,9 +14,27 @@ py="$(command -v python || command -v python3)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+"$py" -m zipfile -e build/windows-$arch/package/BOZ-Redux-windows-$arch.zip "$work/client"
+client="$(dirname "$(find "$work/client" -name boz-redux.exe | head -1)")"
+
+shim_dll=""
+for candidate in \
+    "build/windows-$arch/tests/boz_glshim.dll" \
+    "build/windows-$arch/bin/boz_glshim.dll" \
+    "$client/boz_glshim.dll"; do
+    if [ -f "$candidate" ]; then
+        if command -v cygpath > /dev/null 2>&1; then
+            shim_dll="$(cygpath -w "$candidate")"
+        else
+            shim_dll="$candidate"
+        fi
+        break
+    fi
+done
+
 failed=0
 for test in build/windows-$arch/tests/*_test.exe; do
-    if "${run[@]}" "$test" > "$work/out.txt" 2>&1; then
+    if BOZ_TEST_GLSHIM_PATH="$shim_dll" "${run[@]}" "$test" > "$work/out.txt" 2>&1; then
         echo "ok   $(basename "$test")"
     else
         echo "FAIL $(basename "$test")"
@@ -25,9 +43,6 @@ for test in build/windows-$arch/tests/*_test.exe; do
     fi
 done
 [ "$failed" = 0 ] || exit 1
-
-"$py" -m zipfile -e build/windows-$arch/package/BOZ-Redux-windows-$arch.zip "$work/client"
-client="$(dirname "$(find "$work/client" -name boz-redux.exe | head -1)")"
 
 # The extractor: usage without arguments, and it copies stored assets out of an APK (a ZIP).
 status=0

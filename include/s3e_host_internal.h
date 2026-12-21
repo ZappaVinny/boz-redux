@@ -360,6 +360,7 @@ bool net_trace_enabled(void);
         }                                                                                         \
     } while (0)
 void *open_first(const char *const *names);
+void *lookup_real_gl(const char *symbol);
 void *lookup_gl(const char *symbol);
 void *lookup_egl(const char *symbol);
 bool egl_backend_load_libraries(void);

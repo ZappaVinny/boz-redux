@@ -799,6 +799,16 @@ void settings_player_display(Launcher &l) {
     }
     hint("Draw the port's crosshair instead of the system mouse pointer. Controllers always show it.");
 #endif
+    {
+        bool experimental_graphics =
+            l.ini.get("display", "experimental_graphics", "false") == "true";
+        if (ImGui::Checkbox("Experimental graphics", &experimental_graphics)) {
+            save_setting(l, "display", "experimental_graphics",
+                         experimental_graphics ? "true" : "false");
+        }
+        hint("Loads the optional GLES shader and HD/normal/specular texture driver (libboz_glshim). "
+             "Leave off for untouched stock rendering.");
+    }
 }
 
 #if !defined(__ANDROID__)

@@ -89,6 +89,7 @@
       "configurePreset": "linux-x86",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -104,6 +105,7 @@
       "configurePreset": "windows-x86",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -115,6 +117,7 @@
       "configurePreset": "windows-x64",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -126,6 +129,7 @@
       "configurePreset": "windows-x86-msys2",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -141,6 +145,7 @@
       "configurePreset": "windows-x64-msys2",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -156,6 +161,7 @@
       "configurePreset": "windows-x64-base-msys2",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -167,6 +173,7 @@
       "configurePreset": "linux-x64",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",
@@ -182,6 +189,7 @@
       "configurePreset": "linux-x64-base",
       "targets": [
         "codboz_s3e_loader",
+        "boz_glshim",
         "codboz_apk_extract",
         "boz-redux",
         "SDL2",

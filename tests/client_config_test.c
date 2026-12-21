@@ -40,9 +40,13 @@ int main(void) {
     unsetenv("BOZ_TRACE_NET");
     unsetenv("BOZ_PLAYER_NAME");
     unsetenv("BOZ_FOV");
+    unsetenv("BOZ_EXPERIMENTAL_GRAPHICS");
+    unsetenv("BOZ_GFX_TIER");
     client_config_load(root);
     assert(access(path, R_OK) == 0);
     expect_env("BOZ_FOV", NULL);   /* empty: each map's own field of view */
+    expect_env("BOZ_EXPERIMENTAL_GRAPHICS", NULL);
+    expect_env("BOZ_GFX_TIER", "auto");
     expect_env("BOZ_WINDOWED", "0");
     expect_env("BOZ_VSYNC", "1");
     expect_env("BOZ_FPS", NULL);
@@ -81,6 +85,8 @@ int main(void) {
     unsetenv("BOZ_DISPLAY");
     unsetenv("BOZ_STRETCH");
     unsetenv("BOZ_LOOK_MODE");
+    unsetenv("BOZ_EXPERIMENTAL_GRAPHICS");
+    unsetenv("BOZ_GFX_TIER");
     setenv("BOZ_MOUSE_SENS", "500", 1);
     write_file(path, "[display]\n"
                      "fullscreen = false  # windowed\n"
@@ -88,6 +94,8 @@ int main(void) {
                      "fps_limit = 144\n"
                      "resolution = 1920x1080\n"
                      "scaling = stretch\n"
+                     "experimental_graphics = true\n"
+                     "gfx_tier = perf\n"
                      "nonsense\n"
                      "[input]\n"
                      "mouse_sensitivity = 30000\n"
@@ -107,6 +115,8 @@ int main(void) {
     expect_env("BOZ_FPS", "144");
     expect_env("BOZ_DISPLAY", "1920x1080");
     expect_env("BOZ_STRETCH", "1");
+    expect_env("BOZ_EXPERIMENTAL_GRAPHICS", "1");
+    expect_env("BOZ_GFX_TIER", "perf");
     expect_env("BOZ_MOUSE_SENS", "500");
     expect_env("BOZ_LOOK_MODE", "swipe");
     expect_env("BOZ_TRACE_STATUS", "1");
@@ -116,6 +126,14 @@ int main(void) {
     assert(strcmp(client_config_key_binding("melee"), "") == 0);
     assert(strcmp(client_config_key_binding("shoot"), "Mouse1") == 0); /* from the first load */
     assert(client_config_key_binding("jump") == NULL);
+
+    /* Invalid gfx_tier is ignored; experimental_graphics = false leaves env unset. */
+    unsetenv("BOZ_EXPERIMENTAL_GRAPHICS");
+    unsetenv("BOZ_GFX_TIER");
+    write_file(path, "[display]\nexperimental_graphics = false\ngfx_tier = invalid\n");
+    client_config_load(root);
+    expect_env("BOZ_EXPERIMENTAL_GRAPHICS", NULL);
+    expect_env("BOZ_GFX_TIER", NULL);
 
     unlink(path);
     rmdir(root);
