@@ -35,6 +35,8 @@ static const char DEFAULT_CONFIG_HEAD[] =
     "# Field of view when not aiming, as the game counts it (50 in most maps, 20-140). Empty: each\n"
     "# map's own. Aiming down sights still zooms.\n"
     "fov =\n"
+    "# Affected ADS FOV: keep the same field of view when aiming down sights instead of zooming in.\n"
+    "ads_fov_affected = false\n"
     "\n"
     "[input]\n"
     "# Mouse look speed: 0.022 degrees per mouse count at 1.0, the scale Source and Quake games\n"
@@ -57,6 +59,24 @@ static const char KEYS_INTRO[] =
     "# Bindings during a match: comma-separated key names (as SDL names them, e.g. W, Left Shift,\n"
     "# Space, Escape, F) or mouse buttons Mouse1 (left), Mouse2 (middle), Mouse3 (right),\n"
     "# Mouse4, Mouse5. Leave a value empty to unbind. Controllers are mapped automatically.\n";
+
+static const char CONTROLLER_INTRO[] =
+    "\n"
+    "[controller]\n"
+    "# Right-stick look speed in Zombies (0.5-20.0; higher turns faster than the game's max).\n"
+    "look_sensitivity = 5.00\n"
+    "# Multiplier while aiming down sights (0.1-3.0; FOV zoom is already compensated).\n"
+    "aim_sensitivity = 0.80\n"
+    "# Stick deadzone percentage (5-40).\n"
+    "deadzone = 18\n"
+    "# Invert right-stick vertical look.\n"
+    "invert_y = false\n"
+    "# Console-style L3 toggle sprint: click Sprint while moving forward until you stop, aim, or shoot.\n"
+    "sprint_toggle = true\n"
+    "# Hold Aim (LT) to aim down sights and release to hip-fire (false = original toggle ADS).\n"
+    "hold_to_aim = true\n"
+    "# Button bindings: comma-separated names (A, B, X, Y, LB, RB, LT, RT, L3, R3,\n"
+    "# DPadUp, DPadDown, DPadLeft, DPadRight, Start, Back) or None.\n";
 
 static const char DEFAULT_CONFIG_TAIL[] =
     "\n"
@@ -117,6 +137,24 @@ const struct client_binding CLIENT_BINDINGS[] = {
 };
 const int CLIENT_BINDING_COUNT = (int)(sizeof(CLIENT_BINDINGS) / sizeof(CLIENT_BINDINGS[0]));
 
+const struct client_binding CLIENT_CONTROLLER_BINDINGS[] = {
+    {"shoot", "Shoot", "RT", NULL},
+    {"aim", "Aim (ADS)", "LT", NULL},
+    {"use", "Interact / Use", "X", "Buy, open doors, pick up, Pack-a-Punch, revive."},
+    {"reload", "Reload", "X", NULL},
+    {"sprint", "Sprint", "L3", NULL},
+    {"melee", "Melee / Knife", "R3", NULL},
+    {"switch_weapon", "Switch weapon", "Y, DPadRight", NULL},
+    {"grenade", "Lethal grenade", "RB", NULL},
+    {"tactical", "Tactical grenade", "LB, DPadUp", NULL},
+    {"crouch", "Crouch / Prone", "B, DPadDown", NULL},
+    {"alt_fire", "Alternate fire", "DPadLeft", NULL},
+    {"pause", "Pause", "Start", NULL},
+    {"cursor_toggle", "Menu cursor toggle", "Back", NULL},
+};
+const int CLIENT_CONTROLLER_BINDING_COUNT =
+    (int)(sizeof(CLIENT_CONTROLLER_BINDINGS) / sizeof(CLIENT_CONTROLLER_BINDINGS[0]));
+
 static bool parse_bool(const char *value, bool *result) {
     if (!strcmp(value, "true") || !strcmp(value, "on") || !strcmp(value, "yes") ||
         !strcmp(value, "1")) {
@@ -161,6 +199,12 @@ static struct {
 } g_bindings[MAX_BINDINGS];
 static int g_binding_count;
 
+static struct {
+    char action[32];
+    char value[96];
+} g_ctrl_bindings[MAX_BINDINGS];
+static int g_ctrl_binding_count;
+
 static char g_mods_order[1024];
 static char g_mods_disabled[1024];
 
@@ -196,11 +240,63 @@ const char *client_config_key_binding(const char *action) {
     return NULL;
 }
 
+static void store_ctrl_binding(const char *action, const char *value) {
+    int slot = 0;
+    while (slot < g_ctrl_binding_count && strcmp(g_ctrl_bindings[slot].action, action) != 0) {
+        ++slot;
+    }
+    if (slot == g_ctrl_binding_count) {
+        if (g_ctrl_binding_count == MAX_BINDINGS) {
+            return;
+        }
+        ++g_ctrl_binding_count;
+    }
+    snprintf(g_ctrl_bindings[slot].action, sizeof(g_ctrl_bindings[slot].action), "%s", action);
+    snprintf(g_ctrl_bindings[slot].value, sizeof(g_ctrl_bindings[slot].value), "%s", value);
+}
+
+const char *client_config_controller_binding(const char *action) {
+    for (int i = 0; i < g_ctrl_binding_count; ++i) {
+        if (!strcmp(g_ctrl_bindings[i].action, action)) {
+            return g_ctrl_bindings[i].value;
+        }
+    }
+    return NULL;
+}
+
 /* Returns false for an unknown key or a bad value. [keys] values are checked by the input code. */
 static bool apply(const char *section, const char *key, const char *value) {
     bool flag;
     if (!strcmp(section, "keys")) {
         store_binding(key, value);
+        return true;
+    }
+    if (!strcmp(section, "controller")) {
+        if (!strcmp(key, "look_sensitivity") && is_number(value)) {
+            set_default("BOZ_CTRL_LOOK_SENS", value);
+            return true;
+        }
+        if (!strcmp(key, "aim_sensitivity") && is_number(value)) {
+            set_default("BOZ_CTRL_AIM_SENS", value);
+            return true;
+        }
+        if (!strcmp(key, "deadzone") && is_number(value)) {
+            set_default("BOZ_CTRL_DEADZONE", value);
+            return true;
+        }
+        if (!strcmp(key, "invert_y") && parse_bool(value, &flag)) {
+            set_default("BOZ_CTRL_INVERT_Y", flag ? "1" : "0");
+            return true;
+        }
+        if (!strcmp(key, "sprint_toggle") && parse_bool(value, &flag)) {
+            set_default("BOZ_CTRL_SPRINT_TOGGLE", flag ? "1" : "0");
+            return true;
+        }
+        if (!strcmp(key, "hold_to_aim") && parse_bool(value, &flag)) {
+            set_default("BOZ_CTRL_HOLD_AIM", flag ? "1" : "0");
+            return true;
+        }
+        store_ctrl_binding(key, value);
         return true;
     }
     if (!strcmp(section, "mods")) {
@@ -259,6 +355,10 @@ static bool apply(const char *section, const char *key, const char *value) {
                 return false;
             }
             set_default("BOZ_FOV", value);
+            return true;
+        }
+        if (!strcmp(key, "ads_fov_affected") && parse_bool(value, &flag)) {
+            set_default("BOZ_ADS_FOV_AFFECTED", flag ? "1" : "0");
             return true;
         }
         if (!strcmp(key, "fullscreen") && parse_bool(value, &flag)) {
@@ -398,6 +498,14 @@ bool client_config_write_default(const char *path) {
             fprintf(file, "# %s\n", CLIENT_BINDINGS[i].comment);
         }
         fprintf(file, "%s = %s\n", CLIENT_BINDINGS[i].action, CLIENT_BINDINGS[i].defaults);
+    }
+    fputs(CONTROLLER_INTRO, file);
+    for (int i = 0; i < CLIENT_CONTROLLER_BINDING_COUNT; ++i) {
+        if (CLIENT_CONTROLLER_BINDINGS[i].comment) {
+            fprintf(file, "# %s\n", CLIENT_CONTROLLER_BINDINGS[i].comment);
+        }
+        fprintf(file, "%s = %s\n", CLIENT_CONTROLLER_BINDINGS[i].action,
+                CLIENT_CONTROLLER_BINDINGS[i].defaults);
     }
     fputs(DEFAULT_CONFIG_TAIL, file);
     fclose(file);

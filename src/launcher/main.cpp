@@ -45,7 +45,7 @@
 
 namespace {
 
-enum Tab { TAB_GAME_FILES, TAB_SETTINGS, TAB_MODS, TAB_COUNT };
+enum Tab { TAB_GAME_FILES, TAB_CONTROLLER, TAB_SETTINGS, TAB_MODS, TAB_COUNT };
 
 // A .zip in the mods folder that is not installed (or is another version than the one that is).
 struct ZipOffer {
@@ -64,6 +64,8 @@ struct Launcher {
     char pack_folder[1024] = "";
 
     int capturing = -1;  // binding index waiting for a key or mouse press
+    int capturing_ctrl = -1;  // controller binding index waiting for a gamepad press
+    SDL_GameController *controller = nullptr;
 
     int tab = TAB_GAME_FILES;
     int settings_page = 0;
@@ -640,6 +642,249 @@ void game_files_tab(Launcher &l, const GameStatus &status) {
 
 #endif
 
+// --- Controller tab -------------------------------------------------------------------------
+
+void hint(const char *text);
+float field_width();
+
+struct ControllerOption {
+    const char *token;
+    const char *label;
+};
+
+const ControllerOption CONTROLLER_OPTIONS[] = {
+    {"A", "A"},
+    {"B", "B"},
+    {"X", "X"},
+    {"Y", "Y"},
+    {"LB", "LB (L1)"},
+    {"RB", "RB (R1)"},
+    {"LT", "LT (L2)"},
+    {"RT", "RT (R2)"},
+    {"L3", "L3 (Left Stick)"},
+    {"R3", "R3 (Right Stick)"},
+    {"DPadUp", "D-Pad Up"},
+    {"DPadDown", "D-Pad Down"},
+    {"DPadLeft", "D-Pad Left"},
+    {"DPadRight", "D-Pad Right"},
+    {"Start", "Start"},
+    {"Back", "Back"},
+    {"None", "Unbound"},
+};
+const int CONTROLLER_OPTION_COUNT =
+    (int)(sizeof(CONTROLLER_OPTIONS) / sizeof(CONTROLLER_OPTIONS[0]));
+
+std::string controller_button_label(const std::string &token) {
+    for (int i = 0; i < CONTROLLER_OPTION_COUNT; ++i) {
+        if (token == CONTROLLER_OPTIONS[i].token) {
+            return CONTROLLER_OPTIONS[i].label;
+        }
+    }
+    return token.empty() ? "Unbound" : token;
+}
+
+const char *sdl_controller_button_token(Uint8 button) {
+    switch (button) {
+    case SDL_CONTROLLER_BUTTON_A: return "A";
+    case SDL_CONTROLLER_BUTTON_B: return "B";
+    case SDL_CONTROLLER_BUTTON_X: return "X";
+    case SDL_CONTROLLER_BUTTON_Y: return "Y";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "LB";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RB";
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "L3";
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return "R3";
+    case SDL_CONTROLLER_BUTTON_DPAD_UP: return "DPadUp";
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "DPadDown";
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "DPadLeft";
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "DPadRight";
+    case SDL_CONTROLLER_BUTTON_START: return "Start";
+    case SDL_CONTROLLER_BUTTON_BACK: return "Back";
+    default: return nullptr;
+    }
+}
+
+void sync_launcher_controller(Launcher &l) {
+    if (l.controller && !SDL_GameControllerGetAttached(l.controller)) {
+        SDL_GameControllerClose(l.controller);
+        l.controller = nullptr;
+    }
+    if (!l.controller) {
+        int count = SDL_NumJoysticks();
+        for (int i = 0; i < count; ++i) {
+            if (SDL_IsGameController(i)) {
+                l.controller = SDL_GameControllerOpen(i);
+                if (l.controller) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void controller_tab(Launcher &l) {
+    ensure_ini(l);
+    if (!l.ini_loaded) {
+        ImGui::TextColored(ERROR_COLOUR, "Could not open client.ini in %s.", l.root.c_str());
+        return;
+    }
+    sync_launcher_controller(l);
+
+    section("Sensitivity & movement");
+    ImGui::PushItemWidth(g_touch ? field_width() : px(300));
+
+    float look = (float)std::atof(l.ini.get("controller", "look_sensitivity", "5.00").c_str());
+    if (look < 0.5f) look = 0.5f;
+    if (look > 20.0f) look = 20.0f;
+    ImGui::SliderFloat("Look sensitivity", &look, 0.5f, 20.0f, "%.2f",
+                       ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_Logarithmic);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        save_setting(l, "controller", "look_sensitivity", format_float(look));
+    } else if (ImGui::IsItemActive()) {
+        l.ini.set("controller", "look_sensitivity", format_float(look));
+    }
+    hint("Right-stick turn speed in Zombies. Values above 5.0 turn much faster than the game's built-in max.");
+
+    float aim = (float)std::atof(l.ini.get("controller", "aim_sensitivity", "0.80").c_str());
+    if (aim < 0.1f) aim = 0.1f;
+    if (aim > 3.0f) aim = 3.0f;
+    ImGui::SliderFloat("ADS sensitivity", &aim, 0.1f, 3.0f, "%.2f",
+                       ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        save_setting(l, "controller", "aim_sensitivity", format_float(aim));
+    } else if (ImGui::IsItemActive()) {
+        l.ini.set("controller", "aim_sensitivity", format_float(aim));
+    }
+    hint("Multiplier while aiming down sights (zoom is already compensated).");
+
+    int deadzone = std::atoi(l.ini.get("controller", "deadzone", "18").c_str());
+    if (deadzone < 5) deadzone = 5;
+    if (deadzone > 40) deadzone = 40;
+    ImGui::SliderInt("Stick deadzone", &deadzone, 5, 40, "%d%%", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit()) {
+        save_setting(l, "controller", "deadzone", std::to_string(deadzone));
+    } else if (ImGui::IsItemActive()) {
+        l.ini.set("controller", "deadzone", std::to_string(deadzone));
+    }
+    hint("Ignores small stick drift near center.");
+    ImGui::PopItemWidth();
+
+    bool sprint_toggle = l.ini.get("controller", "sprint_toggle", "true") != "false";
+    if (ImGui::Checkbox("Toggle sprint (console style)", &sprint_toggle)) {
+        save_setting(l, "controller", "sprint_toggle", sprint_toggle ? "true" : "false");
+    }
+    hint("Click Sprint (L3) while pushing forward to keep sprinting until you stop, aim, or shoot.");
+
+    bool hold_to_aim = l.ini.get("controller", "hold_to_aim", "true") != "false";
+    if (ImGui::Checkbox("Hold to aim (ADS)", &hold_to_aim)) {
+        save_setting(l, "controller", "hold_to_aim", hold_to_aim ? "true" : "false");
+    }
+    hint("Hold Aim (LT) to stay zoomed in and release to hip-fire. Uncheck for toggle aim.");
+
+    bool ads_fov_affected = l.ini.get("display", "ads_fov_affected", "false") == "true";
+    if (ImGui::Checkbox("ADS FOV: Affected##ctrl_ads_fov", &ads_fov_affected)) {
+        save_setting(l, "display", "ads_fov_affected", ads_fov_affected ? "true" : "false");
+    }
+    hint("Keep your set Field of View while aiming down sights instead of zooming in.");
+
+    bool invert_y = l.ini.get("controller", "invert_y", "false") == "true";
+    if (ImGui::Checkbox("Invert vertical look", &invert_y)) {
+        save_setting(l, "controller", "invert_y", invert_y ? "true" : "false");
+    }
+
+    section("Button mapping");
+    if (l.controller) {
+        const char *name = SDL_GameControllerName(l.controller);
+        status_line(true, name && name[0] ? name : "Controller connected", "");
+    } else {
+        ImGui::TextDisabled("No controller detected right now. You can still remap buttons using the dropdowns below.");
+    }
+    if (ImGui::Button("Reset to Xbox defaults")) {
+        l.capturing_ctrl = -1;
+        l.ini.set("controller", "look_sensitivity", "5.00");
+        l.ini.set("controller", "aim_sensitivity", "0.80");
+        l.ini.set("controller", "deadzone", "18");
+        l.ini.set("controller", "sprint_toggle", "true");
+        l.ini.set("controller", "hold_to_aim", "true");
+        l.ini.set("controller", "invert_y", "false");
+        for (int i = 0; i < CLIENT_CONTROLLER_BINDING_COUNT; ++i) {
+            l.ini.set("controller", CLIENT_CONTROLLER_BINDINGS[i].action,
+                      CLIENT_CONTROLLER_BINDINGS[i].defaults);
+        }
+        l.settings_note = l.ini.save() ? "Reset controller settings to Xbox defaults."
+                                       : "Could not write client.ini.";
+    }
+    hint("Tap a dropdown to choose any button, or tap Press to capture a button directly from your controller.");
+
+    int cols = g_portrait ? 3 : 4;
+    if (ImGui::BeginTable("controller_binds", cols,
+                          ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthFixed,
+                                g_portrait ? px(138) : px(190));
+        ImGui::TableSetupColumn("Button", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Capture", ImGuiTableColumnFlags_WidthFixed,
+                                g_portrait ? px(92) : px(108));
+        if (!g_portrait) {
+            ImGui::TableSetupColumn("Reset", ImGuiTableColumnFlags_WidthFixed, px(92));
+        }
+        for (int i = 0; i < CLIENT_CONTROLLER_BINDING_COUNT; ++i) {
+            ImGui::PushID(i);
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(CLIENT_CONTROLLER_BINDINGS[i].label);
+
+            ImGui::TableNextColumn();
+            std::string current = l.ini.get("controller", CLIENT_CONTROLLER_BINDINGS[i].action,
+                                            CLIENT_CONTROLLER_BINDINGS[i].defaults);
+            ImGui::SetNextItemWidth(-1);
+            if (l.capturing_ctrl == i) {
+                ImGui::TextColored(brand(BRAND_RED), "Press button...");
+            } else {
+                std::string preview = controller_button_label(current);
+                if (ImGui::BeginCombo("##ctrl_combo", preview.c_str())) {
+                    for (int opt = 0; opt < CONTROLLER_OPTION_COUNT; ++opt) {
+                        bool selected = current == CONTROLLER_OPTIONS[opt].token;
+                        if (ImGui::Selectable(CONTROLLER_OPTIONS[opt].label, selected)) {
+                            save_setting(l, "controller", CLIENT_CONTROLLER_BINDINGS[i].action,
+                                         CONTROLLER_OPTIONS[opt].token);
+                        }
+                        if (selected) {
+                            ImGui::SetItemDefaultFocus();
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+            }
+
+            ImGui::TableNextColumn();
+            if (l.capturing_ctrl == i) {
+                if (ImGui::Button("Cancel", ImVec2(-1, 0))) {
+                    l.capturing_ctrl = -1;
+                }
+            } else if (ImGui::Button("Press", ImVec2(-1, 0))) {
+                l.capturing = -1;
+                l.capturing_ctrl = i;
+            }
+
+            if (!g_portrait) {
+                ImGui::TableNextColumn();
+                if (ImGui::Button("Default", ImVec2(-1, 0))) {
+                    l.capturing_ctrl = -1;
+                    save_setting(l, "controller", CLIENT_CONTROLLER_BINDINGS[i].action,
+                                 CLIENT_CONTROLLER_BINDINGS[i].defaults);
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
+    ImGui::Dummy(ImVec2(0, px(4)));
+    ImGui::TextDisabled("%s", l.settings_note.empty()
+                                  ? "Changes apply the next time the game starts."
+                                  : l.settings_note.c_str());
+}
+
 // --- Settings tab ---------------------------------------------------------------------------
 
 bool combo(const char *label, const std::string &current, const char *const *values,
@@ -791,6 +1036,13 @@ void settings_player_display(Launcher &l) {
                 save_setting(l, "display", "fov", "");
             }
         }
+    }
+    {
+        bool ads_fov_affected = l.ini.get("display", "ads_fov_affected", "false") == "true";
+        if (ImGui::Checkbox("ADS FOV: Affected##display_ads_fov", &ads_fov_affected)) {
+            save_setting(l, "display", "ads_fov_affected", ads_fov_affected ? "true" : "false");
+        }
+        hint("Keep your set Field of View when aiming down sights instead of zooming back in.");
     }
 #if !defined(__ANDROID__)
     bool software_cursor = l.ini.get("display", "software_cursor", "false") == "true";
@@ -1635,6 +1887,33 @@ void mods_tab(Launcher &l) {
 
 // Turns a key or mouse press into a binding while a "Set" button is waiting.
 bool capture_binding(Launcher &l, const SDL_Event &event) {
+    if (l.capturing_ctrl >= 0) {
+        const char *token = nullptr;
+        if (event.type == SDL_CONTROLLERBUTTONDOWN) {
+            token = sdl_controller_button_token(event.cbutton.button);
+        } else if (event.type == SDL_CONTROLLERAXISMOTION) {
+            if (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT && event.caxis.value > 16384) {
+                token = "LT";
+            } else if (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT &&
+                       event.caxis.value > 16384) {
+                token = "RT";
+            }
+        } else if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) {
+            l.capturing_ctrl = -1;
+            return true;
+        }
+        if (token) {
+            save_setting(l, "controller", CLIENT_CONTROLLER_BINDINGS[l.capturing_ctrl].action,
+                         token);
+            l.capturing_ctrl = -1;
+            return true;
+        }
+        /* Swallow other controller button events while waiting so gamepad nav does not click UI. */
+        if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) {
+            return true;
+        }
+        return false;
+    }
     if (l.capturing < 0) {
         return false;
     }
@@ -2041,11 +2320,14 @@ void header(Launcher &l, SDL_Window *window, const GameStatus &status) {
 
 // The page tabs: across the top on wide windows, a bar at the bottom when upright.
 void nav_bar(Launcher &l) {
-    static const char *const labels[TAB_COUNT] = {"GAME FILES", "SETTINGS", "MODS"};
+    static const char *const labels_wide[TAB_COUNT] = {"GAME FILES", "CONTROLLER", "SETTINGS", "MODS"};
+    static const char *const labels_portrait[TAB_COUNT] = {"FILES", "CONTROLLER", "SETTINGS", "MODS"};
+    const char *const *labels = g_portrait ? labels_portrait : labels_wide;
     float gap = px(4);
     float width = g_portrait ? (ImGui::GetContentRegionAvail().x - gap * (float)(TAB_COUNT - 1)) / (float)TAB_COUNT
-                             : g_compact ? px(130) : px(150);
+                             : g_compact ? px(116) : px(142);
     float height = g_portrait ? px(56) : g_compact ? px(48) : ImGui::GetFrameHeight();
+    float font_size = g_portrait ? 15.5f : g_compact ? 17.0f : 19.0f;
     for (int i = 0; i < TAB_COUNT; ++i) {
         if (i) {
             ImGui::SameLine(0, gap);
@@ -2054,9 +2336,10 @@ void nav_bar(Launcher &l) {
         ImGui::PushStyleColor(ImGuiCol_Button, selected ? brand(BRAND_RAISED) : ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Text, selected ? brand(BRAND_WHITE) : brand(BRAND_GREY));
-        ImGui::PushFont(g_brand.heading, 19.0f);
+        ImGui::PushFont(g_brand.heading, font_size);
         if (ImGui::Button(labels[i], ImVec2(width, height))) {
             l.tab = i;
+            l.capturing_ctrl = -1;
         }
         ImGui::PopFont();
         ImGui::PopStyleColor(3);
@@ -2089,6 +2372,8 @@ bool begin_tab(const char *label, bool select) {
 void draw_page(Launcher &l, const GameStatus &status) {
     if (l.tab == TAB_GAME_FILES) {
         game_files_tab(l, status);
+    } else if (l.tab == TAB_CONTROLLER) {
+        controller_tab(l);
     } else if (l.tab == TAB_SETTINGS) {
         settings_tab(l);
     } else {
@@ -2101,7 +2386,7 @@ void draw_desktop(Launcher &l, const GameStatus &status) {
     static int shown_tab = -1;  // a tab chosen by the code (a dropped .zip) is selected here
     float footer_height = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 2;
     if (ImGui::BeginTabBar("tabs")) {
-        static const char *const labels[TAB_COUNT] = {"GAME FILES", "SETTINGS", "MODS"};
+        static const char *const labels[TAB_COUNT] = {"GAME FILES", "CONTROLLER", "SETTINGS", "MODS"};
         int request = l.tab != shown_tab ? l.tab : -1;
         for (int tab = 0; tab < TAB_COUNT; ++tab) {
             if (!begin_tab(labels[tab], tab == request)) {
@@ -2338,7 +2623,7 @@ int main(int argc, char **argv) {
     // The launcher turns with the phone (the game itself stays landscape).
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait");
 #else
-    const Uint32 subsystems = SDL_INIT_VIDEO;
+    const Uint32 subsystems = SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER;
 #endif
     if (SDL_Init(subsystems) != 0) {
         std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
@@ -2429,6 +2714,10 @@ int main(int argc, char **argv) {
                 if (capture_binding(l, event)) {
                     continue;
                 }
+                if (event.type == SDL_CONTROLLERDEVICEADDED ||
+                    event.type == SDL_CONTROLLERDEVICEREMOVED) {
+                    sync_launcher_controller(l);
+                }
                 ImGui_ImplSDL2_ProcessEvent(&event);
                 if (event.type == SDL_RENDER_DEVICE_RESET) {
                     // The GPU context was lost (Android, after the game ran): rebuild textures.
@@ -2462,6 +2751,13 @@ int main(int argc, char **argv) {
             continue;
         }
         set_layout(renderer);  // the phone turned, or the window was resized
+        if (g_touch) {
+            if (l.capturing_ctrl >= 0) {
+                ImGui::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+            } else {
+                ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+            }
+        }
         ImGui_ImplSDLRenderer2_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
@@ -2493,6 +2789,10 @@ int main(int argc, char **argv) {
 
     if (l.staged_pending) {
         mod_zip_discard(l.staged);
+    }
+    if (l.controller) {
+        SDL_GameControllerClose(l.controller);
+        l.controller = nullptr;
     }
     forget_pictures();
     if (g_brand.logo) {

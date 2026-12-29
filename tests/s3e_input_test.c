@@ -7,10 +7,12 @@
 enum {
     TEST_SDL_BUTTON_A = 0,
     TEST_SDL_BUTTON_BACK = 4,
-    TEST_SDL_BUTTON_RIGHTSHOULDER = 10,
+    TEST_SDL_BUTTON_LEFTSHOULDER = 9,
+    TEST_SDL_BUTTON_DPAD_UP = 11,
     TEST_SDL_AXIS_LEFTX = 0,
     TEST_SDL_AXIS_RIGHTX = 2,
     TEST_SDL_AXIS_TRIGGERRIGHT = 5,
+    TEST_XPERIA_KEY_TACTICAL = 10,
     TEST_XPERIA_KEY_SHOOT = 75,
     TEST_KEY_STATE_DOWN = 1,
     TEST_KEY_STATE_PRESSED = 2,
@@ -387,12 +389,12 @@ static void test_retries_controller_discovery(void) {
 static void test_disconnect_releases_input_and_reconnects(void) {
     reset_input();
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(g_fake_opened_index == 0);
     assert(g_key_events.count == 1);
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 0;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 0;
     g_fake_controller_attached[0] = 0;
     g_fake_joystick_count = 2;
     g_fake_controller_mapped[1] = 1;
@@ -404,7 +406,7 @@ static void test_disconnect_releases_input_and_reconnects(void) {
     assert(g_key_events.count == 2);
     assert_event(&g_key_events, 1, 0);
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(g_key_events.count == 3);
     assert_event(&g_key_events, 2, 1);
@@ -413,7 +415,7 @@ static void test_disconnect_releases_input_and_reconnects(void) {
 static void test_first_hold_publishes_down_until_release(void) {
     reset_input();
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(g_key_events.count == 1);
     assert(g_character_events.count == 0);
@@ -430,7 +432,7 @@ static void test_first_hold_publishes_down_until_release(void) {
     assert(s3eKeyboardAnyKey() == 0);
     assert(g_key_events.count == 1);
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 0;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 0;
     input_pump();
     assert(g_key_events.count == 2);
     assert_event(&g_key_events, 1, 0);
@@ -443,18 +445,21 @@ static void test_first_hold_publishes_down_until_release(void) {
 static void test_overlapping_shoot_sources_release_once(void) {
     reset_input();
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_buttons[TEST_SDL_BUTTON_LEFTSHOULDER] = 1;
     input_pump();
-    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
+    g_fake_buttons[TEST_SDL_BUTTON_DPAD_UP] = 1;
     input_pump();
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 0;
+    g_fake_buttons[TEST_SDL_BUTTON_LEFTSHOULDER] = 0;
     input_pump();
     assert(g_key_events.count == 1);
+    assert(g_key_events.events[0].key == TEST_XPERIA_KEY_TACTICAL);
+    assert(g_key_events.events[0].pressed == 1);
 
-    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 12000;
+    g_fake_buttons[TEST_SDL_BUTTON_DPAD_UP] = 0;
     input_pump();
     assert(g_key_events.count == 2);
-    assert_event(&g_key_events, 1, 0);
+    assert(g_key_events.events[1].key == TEST_XPERIA_KEY_TACTICAL);
+    assert(g_key_events.events[1].pressed == 0);
 }
 
 static void test_trigger_hysteresis_ignores_threshold_jitter(void) {
@@ -481,22 +486,22 @@ static void test_trigger_hysteresis_ignores_threshold_jitter(void) {
 static void test_opposite_edges_survive_until_publication(void) {
     reset_input();
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 0;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 0;
     input_pump();
     assert(s3eKeyboardUpdate() == 0);
     assert(s3eKeyboardGetState(TEST_XPERIA_KEY_SHOOT) ==
            (TEST_KEY_STATE_PRESSED | TEST_KEY_STATE_RELEASED));
 
     reset_input();
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(s3eKeyboardUpdate() == 0);
     assert(s3eKeyboardUpdate() == 0);
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 0;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 0;
     input_pump();
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(s3eKeyboardUpdate() == 0);
     assert(s3eKeyboardGetState(TEST_XPERIA_KEY_SHOOT) ==
@@ -506,7 +511,7 @@ static void test_opposite_edges_survive_until_publication(void) {
 static void test_cursor_mode_releases_and_reacquires_held_action(void) {
     reset_input();
 
-    g_fake_buttons[TEST_SDL_BUTTON_RIGHTSHOULDER] = 1;
+    g_fake_axes[TEST_SDL_AXIS_TRIGGERRIGHT] = 20000;
     input_pump();
     assert(s3eKeyboardUpdate() == 0);
 

@@ -28,13 +28,20 @@
 /* CPlayerController fields (gamedef notes on CPlayerController::FixedStep and OnEvent). */
 enum {
     PC_WEAPON_MANAGER = 0x88,
+    PC_ARMS = 0x98,          /* first-person arms / animation controller */
     PC_LOOK_ACTIVE = 0x154,  /* u8: look input this frame; the view is rebuilt only when set */
+    PC_MOVE_ACTIVE = 0x155,  /* u8: move input already sent this frame (cleared in LateUpdate) */
     PC_LOOK_ALLOWED = 0x15b, /* u8 */
     PC_YAW = 0x170,          /* float, radians */
     PC_PITCH = 0x174,        /* float, radians, clamped to +-MaxPitch */
     PC_STATE = 0x1cc + 8,    /* CIsStateMachine current state id; 8 = an aiming movement state */
+    PC_STATE_RELOADING = 3,
     PC_STATE_AIMING = 8,
+    PC_RELOAD_PENDING = 0x21d, /* u8: set on entering PC_STATE_RELOADING */
+    /* Arms animation controller (*(controller + 0x98)) */
+    ARMS_RELOAD_READY = 0x16c, /* u8: cleared to 0 on reload enter, must be 1 to fire */
     /* CWeaponManager */
+    WM_RELOADING = 0xaa,     /* u8: set by SetReloading while weapon is reloading */
     WM_AIMING = 0xbc,        /* u8: set by its aim setter while zoomed in */
     WM_CURRENT_FOV = 0xc0,   /* float, degrees */
     WM_BASE_FOV = 0xc4,
@@ -112,6 +119,16 @@ static float g_sensitivity = 3.0f;
 static float g_aim_sensitivity = 1.0f;
 static bool g_invert_y;
 
+/* Controller look & move state (used on both Android and PC when a controller is active). */
+static float g_ctrl_look_yaw_rad, g_ctrl_look_pitch_rad;
+static float g_ctrl_sensitivity = 5.0f;
+static float g_ctrl_aim_sensitivity = 0.80f;
+static bool g_ctrl_invert_y;
+static float g_ctrl_move_x, g_ctrl_move_y;
+static bool g_ctrl_move_sprint;
+static bool g_ctrl_move_sent;
+static bool g_was_reloading;
+
 static float g_move_x, g_move_y;
 static bool g_move_sprint;
 static bool g_move_sent;             /* the last move event was non-zero */
@@ -170,40 +187,104 @@ static float max_pitch(void) {
     return var ? read_float(var + CVAR_VALUE) : 0.5f;
 }
 
-/* Turns by the pending mouse movement. Runs at the start of CPlayerController::FixedStep. */
+static void send_analog_stick(float angle, float magnitude, float fraction, float x, float y);
+
+/* Smooth Call-of-Duty-style stick curve: fine aim near center, fast turn at full deflection. */
+static float controller_stick_curve(float v) {
+    float a = fabsf(v);
+    if (a > 1.0f) {
+        a = 1.0f;
+    }
+    float curved = 0.35f * a + 0.65f * a * a;
+    return v < 0.0f ? -curved : curved;
+}
+
+/* Sends controller left-stick movement at FixedStep so it works on all Android HUD schemes
+ * (sticky stick, touch, tilt, analogue pad) while leaving touch input untouched when idle. */
+static void apply_controller_move(uint32_t controller) {
+    float mx = g_ctrl_move_x;
+    float my = g_ctrl_move_y;
+    float length = sqrtf(mx * mx + my * my);
+    if (length < 0.001f) {
+        if (g_ctrl_move_sent) {
+            send_analog_stick(0, 0, 0, 0, 0);
+            g_ctrl_move_sent = false;
+        }
+        return;
+    }
+    /* Avoid double-adding if a second FixedStep runs before LateUpdate clears PC_MOVE_ACTIVE,
+     * or if a touch finger already supplied movement this frame. */
+    if (*(const uint8_t *)GUEST_POINTER(controller + PC_MOVE_ACTIVE)) {
+        return;
+    }
+    float x = mx / length;
+    float y = my / length;
+    float magnitude = length > 1.0f ? 1.0f : length;
+    send_analog_stick(atan2f(y, x), magnitude, g_ctrl_move_sprint ? SPRINT_FRACTION : WALK_FRACTION,
+                      x, y);
+    g_ctrl_move_sent = true;
+}
+
+/* Turns by pending mouse/controller movement. Runs at the start of CPlayerController::FixedStep. */
 static void on_player_fixed_step(struct arm_emu_regs *regs, void *user) {
     (void)user;
     uint32_t controller = regs->r[0];
     g_controller = controller;
     g_zombies_ms = monotonic_ms();
-    if (!g_look_dx && !g_look_dy) {
+    /* Fix BOZ Mobile's sprint reload-cancel lock: entering PC_STATE_RELOADING (3)
+     * clears [arms + 0x16c] to 0 (checked by HandleFireInput before firing), and
+     * exiting early into sprint/melee never restores it, locking fire until another
+     * full reload finishes. Restore +0x16c as soon as the controller leaves state 3. */
+    uint32_t state = read_u32(controller + PC_STATE);
+    if (state == PC_STATE_RELOADING ||
+        *(const uint8_t *)GUEST_POINTER(controller + PC_RELOAD_PENDING)) {
+        g_was_reloading = true;
+    }
+    if (g_was_reloading && state != PC_STATE_RELOADING) {
+        uint32_t arms = read_u32(controller + PC_ARMS);
+        if (arms) {
+            *(uint8_t *)GUEST_POINTER(arms + ARMS_RELOAD_READY) = 1;
+        }
+        *(uint8_t *)GUEST_POINTER(controller + PC_RELOAD_PENDING) = 0;
+        g_was_reloading = false;
+    }
+    apply_controller_move(controller);
+    bool has_mouse = g_look_dx != 0.0f || g_look_dy != 0.0f;
+    bool has_ctrl = g_ctrl_look_yaw_rad != 0.0f || g_ctrl_look_pitch_rad != 0.0f;
+    if (!has_mouse && !has_ctrl) {
         return;
     }
     float dx = g_look_dx, dy = g_look_dy;
+    float ctrl_yaw = g_ctrl_look_yaw_rad, ctrl_pitch = g_ctrl_look_pitch_rad;
     g_look_dx = g_look_dy = 0;
+    g_ctrl_look_yaw_rad = g_ctrl_look_pitch_rad = 0;
     if (!*(const uint8_t *)GUEST_POINTER(controller + PC_LOOK_ALLOWED)) {
         return;
     }
 
-    float scale = g_sensitivity * DEGREES_PER_COUNT * PI / 180.0f;
+    float zoom_scale = 1.0f;
     uint32_t weapons = read_u32(controller + PC_WEAPON_MANAGER);
     if (weapons) {
         /* Keep the same feel at any zoom: scale by how much the view is narrowed. */
         float current = read_float(weapons + WM_CURRENT_FOV);
         float base = read_float(weapons + WM_BASE_FOV);
         if (current > 0 && base > current && base < 179.0f) {
-            scale *= tanf(current * PI / 360.0f) / tanf(base * PI / 360.0f);
+            zoom_scale = tanf(current * PI / 360.0f) / tanf(base * PI / 360.0f);
         }
     }
-    if (weapons && *(const uint8_t *)GUEST_POINTER(weapons + WM_AIMING)) {
-        scale *= g_aim_sensitivity;
-    }
+    bool aiming = weapons && *(const uint8_t *)GUEST_POINTER(weapons + WM_AIMING);
+
+    float mouse_scale = g_sensitivity * DEGREES_PER_COUNT * PI / 180.0f * zoom_scale *
+                        (aiming ? g_aim_sensitivity : 1.0f);
+    float ctrl_scale = zoom_scale * (aiming ? g_ctrl_aim_sensitivity : 1.0f);
 
     float yaw = read_float(controller + PC_YAW);
     float pitch = read_float(controller + PC_PITCH);
-    float yaw_delta = -dx * scale;
+    float yaw_delta = -dx * mouse_scale + ctrl_yaw * ctrl_scale;
+    float pitch_delta = (g_invert_y ? -dy : dy) * mouse_scale +
+                        (g_ctrl_invert_y ? -ctrl_pitch : ctrl_pitch) * ctrl_scale;
     float limit = max_pitch();
-    float new_pitch = pitch + (g_invert_y ? -dy : dy) * scale;
+    float new_pitch = pitch + pitch_delta;
     if (new_pitch > limit) {
         new_pitch = limit;
     } else if (new_pitch < -limit) {
@@ -297,9 +378,8 @@ bool native_input_init(void) {
         return g_available;
     }
     started = true;
-    if (getenv("BOZ_TOUCHPAD_CONTROLS") || touch_screen_mode()) {
-        fprintf(stderr, "[input] native controls off (%s)\n",
-                touch_screen_mode() ? "touch screen" : "BOZ_TOUCHPAD_CONTROLS");
+    if (getenv("BOZ_TOUCHPAD_CONTROLS")) {
+        fprintf(stderr, "[input] native controls off (BOZ_TOUCHPAD_CONTROLS)\n");
         return false;
     }
     bool ok = true;
@@ -331,9 +411,25 @@ bool native_input_init(void) {
     g_aim_sensitivity = env_float("BOZ_AIM_SENS", 1.0f);
     const char *invert = getenv("BOZ_INVERT_Y");
     g_invert_y = invert && invert[0] && strcmp(invert, "0") != 0;
+    g_ctrl_sensitivity = env_float("BOZ_CTRL_LOOK_SENS", 5.0f);
+    if (g_ctrl_sensitivity < 0.2f) {
+        g_ctrl_sensitivity = 0.2f;
+    } else if (g_ctrl_sensitivity > 30.0f) {
+        g_ctrl_sensitivity = 30.0f;
+    }
+    g_ctrl_aim_sensitivity = env_float("BOZ_CTRL_AIM_SENS", 0.80f);
+    if (g_ctrl_aim_sensitivity < 0.05f) {
+        g_ctrl_aim_sensitivity = 0.05f;
+    } else if (g_ctrl_aim_sensitivity > 5.0f) {
+        g_ctrl_aim_sensitivity = 5.0f;
+    }
+    const char *ctrl_invert = getenv("BOZ_CTRL_INVERT_Y");
+    g_ctrl_invert_y = ctrl_invert && ctrl_invert[0] && strcmp(ctrl_invert, "0") != 0;
     g_available = true;
-    fprintf(stderr, "[input] native controls on (sensitivity %.2f, aim %.2f%s)\n", g_sensitivity,
-            g_aim_sensitivity, g_invert_y ? ", inverted" : "");
+    fprintf(stderr,
+            "[input] native controls on (mouse %.2f/%.2f%s, controller %.2f/%.2f%s)\n",
+            g_sensitivity, g_aim_sensitivity, g_invert_y ? " inv" : "", g_ctrl_sensitivity,
+            g_ctrl_aim_sensitivity, g_ctrl_invert_y ? " inv" : "");
     return true;
 }
 
@@ -363,6 +459,19 @@ void native_input_look(float dx, float dy) {
     g_look_dy += dy;
 }
 
+void native_input_controller_look(float rx, float ry, uint64_t dt_ms) {
+    if ((rx == 0.0f && ry == 0.0f) || !dt_ms) {
+        return;
+    }
+    float dt_sec = (float)dt_ms * 0.001f;
+    /* Base turn speed at sensitivity 1.0: 45 deg/s yaw, 34 deg/s pitch.
+     * At default 5.0: 225 deg/s yaw (snappy console feel); at 20.0: 900 deg/s yaw. */
+    float yaw_rate = g_ctrl_sensitivity * (45.0f * PI / 180.0f);
+    float pitch_rate = g_ctrl_sensitivity * (34.0f * PI / 180.0f);
+    g_ctrl_look_yaw_rad += -controller_stick_curve(rx) * yaw_rate * dt_sec;
+    g_ctrl_look_pitch_rad += controller_stick_curve(ry) * pitch_rate * dt_sec;
+}
+
 void native_input_test_move(bool on, float x, float y) {
     g_test_move = on;
     g_test_move_x = x;
@@ -373,6 +482,12 @@ void native_input_move(float x, float y, bool sprint) {
     g_move_x = x;
     g_move_y = y;
     g_move_sprint = sprint;
+}
+
+void native_input_controller_move(float x, float y, bool sprint) {
+    g_ctrl_move_x = x;
+    g_ctrl_move_y = y;
+    g_ctrl_move_sprint = sprint;
 }
 
 static uint32_t hash_string(const char *text) {
@@ -455,6 +570,17 @@ bool native_input_aiming(void) {
     return state || flag;
 }
 
+bool native_input_reloading(void) {
+    if (!g_controller || native_input_match() != NATIVE_MATCH_ZOMBIES) {
+        return false;
+    }
+    if (read_u32(g_controller + PC_STATE) == PC_STATE_RELOADING) {
+        return true;
+    }
+    uint32_t weapons = read_u32(g_controller + PC_WEAPON_MANAGER);
+    return weapons && *(const uint8_t *)GUEST_POINTER(weapons + WM_RELOADING) != 0;
+}
+
 void native_input_release(void) {
     for (int i = 0; i < NATIVE_ACTION_COUNT; ++i) {
         native_input_action((enum native_action)i, false);
@@ -462,4 +588,8 @@ void native_input_release(void) {
     g_move_x = g_move_y = 0;
     g_move_sprint = false;
     g_look_dx = g_look_dy = 0;
+    g_ctrl_move_x = g_ctrl_move_y = 0;
+    g_ctrl_move_sprint = false;
+    g_ctrl_look_yaw_rad = g_ctrl_look_pitch_rad = 0;
+    g_was_reloading = false;
 }

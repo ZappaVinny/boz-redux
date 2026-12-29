@@ -16,6 +16,9 @@ void client_config_set_path(const char *path);
 /* A raw value from the [keys] section, or NULL when the file does not set it. */
 const char *client_config_key_binding(const char *action);
 
+/* A raw value from the [controller] section for a button action, or NULL when unset. */
+const char *client_config_controller_binding(const char *action);
+
 /* The raw [mods] order and disabled lists (comma-separated mod ids); empty when unset. */
 const char *client_config_mods_order(void);
 const char *client_config_mods_disabled(void);
@@ -30,6 +33,10 @@ struct client_binding {
 };
 extern const struct client_binding CLIENT_BINDINGS[];
 extern const int CLIENT_BINDING_COUNT;
+
+/* The [controller] button actions in the order the input code numbers them. */
+extern const struct client_binding CLIENT_CONTROLLER_BINDINGS[];
+extern const int CLIENT_CONTROLLER_BINDING_COUNT;
 
 /* [display] fov: the game's own field-of-view number (50 in most maps). */
 enum { FOV_MIN = 20, FOV_MAX = 140, FOV_GAME_DEFAULT = 50 };

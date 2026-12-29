@@ -7,6 +7,7 @@
  * touchpads. Everything here runs on the game thread. */
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,9 +45,17 @@ enum native_match native_input_match(void);
 /* Mouse movement in counts since the last call; applied at the player's next update. */
 void native_input_look(float dx, float dy);
 
+/* Controller right stick look in [-1, 1] over dt_ms milliseconds; applied at the next FixedStep
+ * using the [controller] sensitivity settings. */
+void native_input_controller_look(float rx, float ry, uint64_t dt_ms);
+
 /* The movement keys: x right, y back (forward is negative), length at most 1. Sent once per
  * frame while non-zero. */
 void native_input_move(float x, float y, bool sprint);
+
+/* Controller left stick movement in [-1, 1]; applied at FixedStep so it works on all Android HUD
+ * schemes without blocking on-screen touch controls when idle. */
+void native_input_controller_move(float x, float y, bool sprint);
 
 /* BOZ Test: hold the move stick at x, y (as native_input_move) in place of the keys; off lets
  * the keys move again. */
@@ -65,6 +74,9 @@ bool native_input_action_down(enum native_action action);
 
 /* True while the player is aiming down sights. */
 bool native_input_aiming(void);
+
+/* True while the player's weapon is currently reloading. */
+bool native_input_reloading(void);
 
 /* Lets go of everything held and drops pending look (leaving game mode). */
 void native_input_release(void);
