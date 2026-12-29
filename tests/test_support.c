@@ -115,7 +115,19 @@ __attribute__((weak)) void native_input_look(float dx, float dy) {
     (void)dy;
 }
 
+__attribute__((weak)) void native_input_controller_look(float rx, float ry, uint64_t dt_ms) {
+    (void)rx;
+    (void)ry;
+    (void)dt_ms;
+}
+
 __attribute__((weak)) void native_input_move(float x, float y, bool sprint) {
+    (void)x;
+    (void)y;
+    (void)sprint;
+}
+
+__attribute__((weak)) void native_input_controller_move(float x, float y, bool sprint) {
     (void)x;
     (void)y;
     (void)sprint;
@@ -150,6 +162,10 @@ __attribute__((weak)) bool native_input_action_down(enum native_action action) {
 }
 
 __attribute__((weak)) bool native_input_aiming(void) {
+    return false;
+}
+
+__attribute__((weak)) bool native_input_reloading(void) {
     return false;
 }
 

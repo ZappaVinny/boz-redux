@@ -40,9 +40,23 @@ int main(void) {
     unsetenv("BOZ_TRACE_NET");
     unsetenv("BOZ_PLAYER_NAME");
     unsetenv("BOZ_FOV");
+    unsetenv("BOZ_ADS_FOV_AFFECTED");
+    unsetenv("BOZ_CTRL_LOOK_SENS");
+    unsetenv("BOZ_CTRL_AIM_SENS");
+    unsetenv("BOZ_CTRL_DEADZONE");
+    unsetenv("BOZ_CTRL_INVERT_Y");
+    unsetenv("BOZ_CTRL_SPRINT_TOGGLE");
+    unsetenv("BOZ_CTRL_HOLD_AIM");
     client_config_load(root);
     assert(access(path, R_OK) == 0);
     expect_env("BOZ_FOV", NULL);   /* empty: each map's own field of view */
+    expect_env("BOZ_ADS_FOV_AFFECTED", "0");
+    expect_env("BOZ_CTRL_LOOK_SENS", "5.00");
+    expect_env("BOZ_CTRL_AIM_SENS", "0.80");
+    expect_env("BOZ_CTRL_DEADZONE", "18");
+    expect_env("BOZ_CTRL_INVERT_Y", "0");
+    expect_env("BOZ_CTRL_SPRINT_TOGGLE", "1");
+    expect_env("BOZ_CTRL_HOLD_AIM", "1");
     expect_env("BOZ_WINDOWED", "0");
     expect_env("BOZ_VSYNC", "1");
     expect_env("BOZ_FPS", NULL);
@@ -53,6 +67,10 @@ int main(void) {
     expect_env("BOZ_PLAYER_NAME", NULL);   /* empty: s3e_config.c picks a name per PC */
     for (int i = 0; i < CLIENT_BINDING_COUNT; ++i) {   /* every binding is in the file */
         assert(!strcmp(client_config_key_binding(CLIENT_BINDINGS[i].action), CLIENT_BINDINGS[i].defaults));
+    }
+    for (int i = 0; i < CLIENT_CONTROLLER_BINDING_COUNT; ++i) {
+        assert(!strcmp(client_config_controller_binding(CLIENT_CONTROLLER_BINDINGS[i].action),
+                       CLIENT_CONTROLLER_BINDINGS[i].defaults));
     }
 
     /* [display] fov: the game's number, 20-140; [network] servers is the launcher's list. */
@@ -81,6 +99,9 @@ int main(void) {
     unsetenv("BOZ_DISPLAY");
     unsetenv("BOZ_STRETCH");
     unsetenv("BOZ_LOOK_MODE");
+    unsetenv("BOZ_ADS_FOV_AFFECTED");
+    unsetenv("BOZ_CTRL_LOOK_SENS");
+    unsetenv("BOZ_CTRL_HOLD_AIM");
     setenv("BOZ_MOUSE_SENS", "500", 1);
     write_file(path, "[display]\n"
                      "fullscreen = false  # windowed\n"
@@ -88,6 +109,7 @@ int main(void) {
                      "fps_limit = 144\n"
                      "resolution = 1920x1080\n"
                      "scaling = stretch\n"
+                     "ads_fov_affected = true\n"
                      "nonsense\n"
                      "[input]\n"
                      "mouse_sensitivity = 30000\n"
@@ -96,6 +118,10 @@ int main(void) {
                      "[keys]\n"
                      "crouch = C, Left Ctrl\n"
                      "melee =\n"
+                     "[controller]\n"
+                     "look_sensitivity = 9.50\n"
+                     "hold_to_aim = false\n"
+                     "melee = B\n"
                      "[performance]\n"
                      "stats = true\n"
                      "[debug]\n"
@@ -112,10 +138,15 @@ int main(void) {
     expect_env("BOZ_TRACE_STATUS", "1");
     expect_env("BOZ_PERF_STATS", "1");
     expect_env("BOZ_TRACE_NET", "1");
+    expect_env("BOZ_ADS_FOV_AFFECTED", "1");
+    expect_env("BOZ_CTRL_LOOK_SENS", "9.50");
+    expect_env("BOZ_CTRL_HOLD_AIM", "0");
     assert(strcmp(client_config_key_binding("crouch"), "C, Left Ctrl") == 0);
     assert(strcmp(client_config_key_binding("melee"), "") == 0);
     assert(strcmp(client_config_key_binding("shoot"), "Mouse1") == 0); /* from the first load */
     assert(client_config_key_binding("jump") == NULL);
+    assert(strcmp(client_config_controller_binding("melee"), "B") == 0);
+    assert(strcmp(client_config_controller_binding("shoot"), "RT") == 0);
 
     unlink(path);
     rmdir(root);

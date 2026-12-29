@@ -23,6 +23,8 @@ enum {
     SDL_BUTTON_Y = 3,
     SDL_BUTTON_BACK = 4,
     SDL_BUTTON_START = 6,
+    SDL_BUTTON_LEFTSTICK = 7,
+    SDL_BUTTON_RIGHTSTICK = 8,
     SDL_BUTTON_LEFTSHOULDER = 9,
     SDL_BUTTON_RIGHTSHOULDER = 10,
     SDL_BUTTON_DPAD_UP = 11,
@@ -196,6 +198,10 @@ static int g_sdl_initialized;
 static int g_input_pumping;
 static int g_prev_select;
 static int g_prev_a;
+static int g_prev_ctrl_sprint;
+static int g_ctrl_sprint_toggled;
+static int g_ctrl_aim_engaged;
+static uint64_t g_ctrl_aim_last_toggle_ms;
 static uint64_t g_input_last_ms;
 static uint64_t g_controller_scan_ms;
 static int g_last_joystick_count = -1;
@@ -393,6 +399,252 @@ static int32_t input_axis(int axis) {
 
 static int32_t input_xperia_axis(int axis) {
     return input_axis_deadzone(axis, XPERIA_AXIS_DEADZONE);
+}
+
+/* Configurable controller bindings ([controller] in client.ini), matching
+ * CLIENT_CONTROLLER_BINDINGS order in src/client_config.c. */
+enum ctrl_bind_id {
+    CTRL_BIND_SHOOT,
+    CTRL_BIND_AIM,
+    CTRL_BIND_USE,
+    CTRL_BIND_RELOAD,
+    CTRL_BIND_SPRINT,
+    CTRL_BIND_MELEE,
+    CTRL_BIND_SWITCH_WEAPON,
+    CTRL_BIND_GRENADE,
+    CTRL_BIND_TACTICAL,
+    CTRL_BIND_CROUCH,
+    CTRL_BIND_ALT_FIRE,
+    CTRL_BIND_PAUSE,
+    CTRL_BIND_CURSOR_TOGGLE,
+    CTRL_BIND_COUNT,
+};
+
+enum {
+    CTRL_TOKEN_A = 1u << 0,
+    CTRL_TOKEN_B = 1u << 1,
+    CTRL_TOKEN_X = 1u << 2,
+    CTRL_TOKEN_Y = 1u << 3,
+    CTRL_TOKEN_LB = 1u << 4,
+    CTRL_TOKEN_RB = 1u << 5,
+    CTRL_TOKEN_LT = 1u << 6,
+    CTRL_TOKEN_RT = 1u << 7,
+    CTRL_TOKEN_L3 = 1u << 8,
+    CTRL_TOKEN_R3 = 1u << 9,
+    CTRL_TOKEN_DPAD_UP = 1u << 10,
+    CTRL_TOKEN_DPAD_DOWN = 1u << 11,
+    CTRL_TOKEN_DPAD_LEFT = 1u << 12,
+    CTRL_TOKEN_DPAD_RIGHT = 1u << 13,
+    CTRL_TOKEN_START = 1u << 14,
+    CTRL_TOKEN_BACK = 1u << 15,
+};
+
+static uint32_t g_ctrl_masks[CTRL_BIND_COUNT];
+static int g_ctrl_bindings_loaded;
+static int32_t g_ctrl_deadzone = 5900; /* 18% of 32767 */
+static int g_ctrl_sprint_toggle = 1;
+static int g_ctrl_hold_aim = 1;
+
+static uint32_t parse_ctrl_token(const char *token) {
+    if (!strcasecmp(token, "A") || !strcasecmp(token, "Cross")) return CTRL_TOKEN_A;
+    if (!strcasecmp(token, "B") || !strcasecmp(token, "Circle")) return CTRL_TOKEN_B;
+    if (!strcasecmp(token, "X") || !strcasecmp(token, "Square")) return CTRL_TOKEN_X;
+    if (!strcasecmp(token, "Y") || !strcasecmp(token, "Triangle")) return CTRL_TOKEN_Y;
+    if (!strcasecmp(token, "LB") || !strcasecmp(token, "L1") ||
+        !strcasecmp(token, "LeftShoulder")) return CTRL_TOKEN_LB;
+    if (!strcasecmp(token, "RB") || !strcasecmp(token, "R1") ||
+        !strcasecmp(token, "RightShoulder")) return CTRL_TOKEN_RB;
+    if (!strcasecmp(token, "LT") || !strcasecmp(token, "L2") ||
+        !strcasecmp(token, "LeftTrigger")) return CTRL_TOKEN_LT;
+    if (!strcasecmp(token, "RT") || !strcasecmp(token, "R2") ||
+        !strcasecmp(token, "RightTrigger")) return CTRL_TOKEN_RT;
+    if (!strcasecmp(token, "L3") || !strcasecmp(token, "LS") ||
+        !strcasecmp(token, "LeftStick")) return CTRL_TOKEN_L3;
+    if (!strcasecmp(token, "R3") || !strcasecmp(token, "RS") ||
+        !strcasecmp(token, "RightStick")) return CTRL_TOKEN_R3;
+    if (!strcasecmp(token, "DPadUp") || !strcasecmp(token, "D-Pad Up") ||
+        !strcasecmp(token, "Up")) return CTRL_TOKEN_DPAD_UP;
+    if (!strcasecmp(token, "DPadDown") || !strcasecmp(token, "D-Pad Down") ||
+        !strcasecmp(token, "Down")) return CTRL_TOKEN_DPAD_DOWN;
+    if (!strcasecmp(token, "DPadLeft") || !strcasecmp(token, "D-Pad Left") ||
+        !strcasecmp(token, "Left")) return CTRL_TOKEN_DPAD_LEFT;
+    if (!strcasecmp(token, "DPadRight") || !strcasecmp(token, "D-Pad Right") ||
+        !strcasecmp(token, "Right")) return CTRL_TOKEN_DPAD_RIGHT;
+    if (!strcasecmp(token, "Start") || !strcasecmp(token, "Menu")) return CTRL_TOKEN_START;
+    if (!strcasecmp(token, "Back") || !strcasecmp(token, "Select") ||
+        !strcasecmp(token, "View")) return CTRL_TOKEN_BACK;
+    return 0;
+}
+
+static void parse_ctrl_binding(enum ctrl_bind_id id, const char *text) {
+    uint32_t mask = 0;
+    if (!text || !*text || !strcasecmp(text, "None")) {
+        g_ctrl_masks[id] = 0;
+        return;
+    }
+    char copy[128];
+    snprintf(copy, sizeof(copy), "%s", text);
+    char *cursor = copy;
+    while (cursor) {
+        char *comma = strchr(cursor, ',');
+        if (comma) {
+            *comma = '\0';
+        }
+        char *item = cursor;
+        cursor = comma ? comma + 1 : NULL;
+        while (*item == ' ' || *item == '\t') {
+            ++item;
+        }
+        char *end = item + strlen(item);
+        while (end > item && (end[-1] == ' ' || end[-1] == '\t')) {
+            *--end = '\0';
+        }
+        if (!*item || !strcasecmp(item, "None")) {
+            continue;
+        }
+        uint32_t bit = parse_ctrl_token(item);
+        if (bit) {
+            mask |= bit;
+        } else {
+            fprintf(stderr, "[input] unknown controller button \"%s\" for %s\n", item,
+                    CLIENT_CONTROLLER_BINDINGS[id].action);
+        }
+    }
+    g_ctrl_masks[id] = mask;
+}
+
+static void load_controller_bindings(void) {
+    if (g_ctrl_bindings_loaded) {
+        return;
+    }
+    g_ctrl_bindings_loaded = 1;
+    for (int id = 0; id < CTRL_BIND_COUNT && id < CLIENT_CONTROLLER_BINDING_COUNT; ++id) {
+        const char *configured =
+            client_config_controller_binding(CLIENT_CONTROLLER_BINDINGS[id].action);
+        parse_ctrl_binding((enum ctrl_bind_id)id,
+                           configured ? configured : CLIENT_CONTROLLER_BINDINGS[id].defaults);
+    }
+    const char *dz = getenv("BOZ_CTRL_DEADZONE");
+    if (dz && dz[0]) {
+        int pct = atoi(dz);
+        if (pct < 5) pct = 5;
+        if (pct > 40) pct = 40;
+        g_ctrl_deadzone = (int32_t)(pct * 32767 / 100);
+    }
+    const char *st = getenv("BOZ_CTRL_SPRINT_TOGGLE");
+    if (st && st[0]) {
+        g_ctrl_sprint_toggle = strcmp(st, "0") != 0 && strcasecmp(st, "false") != 0;
+    }
+    const char *ha = getenv("BOZ_CTRL_HOLD_AIM");
+    if (ha && ha[0]) {
+        g_ctrl_hold_aim = strcmp(ha, "0") != 0 && strcasecmp(ha, "false") != 0;
+    }
+}
+
+static uint32_t ctrl_current_mask(void) {
+    uint32_t mask = 0;
+    if (input_button(SDL_BUTTON_A)) mask |= CTRL_TOKEN_A;
+    if (input_button(SDL_BUTTON_B)) mask |= CTRL_TOKEN_B;
+    if (input_button(SDL_BUTTON_X)) mask |= CTRL_TOKEN_X;
+    if (input_button(SDL_BUTTON_Y)) mask |= CTRL_TOKEN_Y;
+    if (input_button(SDL_BUTTON_LEFTSHOULDER)) mask |= CTRL_TOKEN_LB;
+    if (input_button(SDL_BUTTON_RIGHTSHOULDER)) mask |= CTRL_TOKEN_RB;
+    if (input_trigger(SDL_AXIS_TRIGGERLEFT, TRIGGER_LEFT)) mask |= CTRL_TOKEN_LT;
+    if (input_trigger(SDL_AXIS_TRIGGERRIGHT, TRIGGER_RIGHT)) mask |= CTRL_TOKEN_RT;
+    if (input_button(SDL_BUTTON_LEFTSTICK)) mask |= CTRL_TOKEN_L3;
+    if (input_button(SDL_BUTTON_RIGHTSTICK)) mask |= CTRL_TOKEN_R3;
+    if (input_dpad_up()) mask |= CTRL_TOKEN_DPAD_UP;
+    if (input_dpad_down()) mask |= CTRL_TOKEN_DPAD_DOWN;
+    if (input_dpad_left()) mask |= CTRL_TOKEN_DPAD_LEFT;
+    if (input_dpad_right()) mask |= CTRL_TOKEN_DPAD_RIGHT;
+    if (input_button(SDL_BUTTON_START)) mask |= CTRL_TOKEN_START;
+    if (input_button(SDL_BUTTON_BACK)) mask |= CTRL_TOKEN_BACK;
+    return mask;
+}
+
+static int ctrl_action_down(uint32_t current_mask, enum ctrl_bind_id id) {
+    return (current_mask & g_ctrl_masks[id]) != 0;
+}
+
+/* Rescaled analog axis in [-1.0, 1.0] with smooth zero start right outside the deadzone. */
+static float input_axis_normalized(int axis) {
+    int32_t raw = input_axis_raw(axis);
+    int32_t dz = g_ctrl_deadzone;
+    int32_t mag = raw < 0 ? -raw : raw;
+    if (mag <= dz) {
+        return 0.0f;
+    }
+    if (mag > 32767) {
+        mag = 32767;
+    }
+    float scaled = (float)(mag - dz) / (float)(32767 - dz);
+    return raw < 0 ? -scaled : scaled;
+}
+
+static void ctrl_reset_sprint_toggle(void) {
+    g_ctrl_sprint_toggled = 0;
+    g_prev_ctrl_sprint = 0;
+    g_ctrl_aim_engaged = 0;
+    g_ctrl_aim_last_toggle_ms = 0;
+}
+
+/* Hold-to-ADS on top of the game's toggle-only aim action (action id 8):
+ * - Pressing/holding Aim toggles into ADS when not aiming (and not reloading).
+ * - Releasing Aim toggles back out of ADS if we entered ADS with the controller.
+ * - Short debounce prevents double-toggling before WM_AIMING updates, and leaves
+ *   on-screen touch ADS untouched when the controller Aim button wasn't used. */
+static void ctrl_update_aim(int aim_down, uint64_t now) {
+    if (!g_ctrl_hold_aim) {
+        g_ctrl_aim_engaged = 0;
+        native_input_action(NATIVE_AIM, aim_down != 0);
+        return;
+    }
+    bool aiming = native_input_aiming();
+    bool reloading = native_input_reloading();
+    if (aim_down) {
+        g_ctrl_aim_engaged = 1;
+        if (!aiming && !reloading &&
+            (!g_ctrl_aim_last_toggle_ms || now - g_ctrl_aim_last_toggle_ms >= 140)) {
+            native_input_send(NATIVE_AIM, true);
+            g_ctrl_aim_last_toggle_ms = now;
+        }
+    } else if (g_ctrl_aim_engaged) {
+        if (aiming) {
+            if (!g_ctrl_aim_last_toggle_ms || now - g_ctrl_aim_last_toggle_ms >= 80) {
+                native_input_send(NATIVE_AIM, true);
+                g_ctrl_aim_last_toggle_ms = now;
+            }
+        } else if (!g_ctrl_aim_last_toggle_ms || now - g_ctrl_aim_last_toggle_ms >= 140) {
+            /* Either ADS already exited or reload/melee/swap canceled it. */
+            g_ctrl_aim_engaged = 0;
+        }
+    }
+}
+
+static int ctrl_update_sprint(uint32_t mask, float ly_norm) {
+    int sprint_btn = ctrl_action_down(mask, CTRL_BIND_SPRINT);
+    int moving_forward = ly_norm < -0.35f;
+    int cancel = ctrl_action_down(mask, CTRL_BIND_AIM) ||
+                 ctrl_action_down(mask, CTRL_BIND_SHOOT) ||
+                 ctrl_action_down(mask, CTRL_BIND_CROUCH);
+    if (g_ctrl_sprint_toggle) {
+        int pressed = sprint_btn && !g_prev_ctrl_sprint;
+        g_prev_ctrl_sprint = sprint_btn;
+        if (pressed) {
+            if (g_ctrl_sprint_toggled) {
+                g_ctrl_sprint_toggled = 0;
+            } else if (moving_forward && !cancel) {
+                g_ctrl_sprint_toggled = 1;
+            }
+        }
+        if (!moving_forward || cancel) {
+            g_ctrl_sprint_toggled = 0;
+        }
+        return g_ctrl_sprint_toggled;
+    }
+    g_prev_ctrl_sprint = sprint_btn;
+    g_ctrl_sprint_toggled = 0;
+    return sprint_btn && moving_forward && !cancel;
 }
 
 static int32_t window_width(void) {
@@ -751,24 +1003,53 @@ static void input_update_cursor(uint64_t dt) {
     g_prev_a = a;
 }
 
-static void input_update_game_keys(void) {
+static void input_update_game_keys(uint32_t mask, int sprinting) {
     g_prev_a = input_button(SDL_BUTTON_A);
 
-    game_action_apply(input_button(SDL_BUTTON_A), &KEYMAP_ACTION);
-    game_action_apply(input_button(SDL_BUTTON_B), &KEYMAP_RELOAD);
-    game_action_apply(input_button(SDL_BUTTON_X), &KEYMAP_MELEE);
-    game_action_apply(input_button(SDL_BUTTON_Y), &KEYMAP_GRENADE);
-    game_action_apply(input_button(SDL_BUTTON_LEFTSHOULDER) ||
-                          input_trigger(SDL_AXIS_TRIGGERLEFT, TRIGGER_LEFT),
-                      &KEYMAP_AIM);
-    game_action_apply(input_button(SDL_BUTTON_RIGHTSHOULDER) ||
-                          input_trigger(SDL_AXIS_TRIGGERRIGHT, TRIGGER_RIGHT),
-                      &KEYMAP_SHOOT);
-    game_action_apply(input_button(SDL_BUTTON_START), &KEYMAP_START);
-    game_action_apply(input_dpad_up(), &KEYMAP_TACTICAL);
-    game_action_apply(input_dpad_down(), &KEYMAP_CROUCH);
-    game_action_apply(input_dpad_left(), &KEYMAP_ALT_FIRE);
-    game_action_apply(input_dpad_right(), &KEYMAP_CHANGE_WEAPON);
+    game_action_apply(sprinting || ctrl_action_down(mask, CTRL_BIND_USE), &KEYMAP_ACTION);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_MELEE), &KEYMAP_MELEE);
+    /* Never send XPERIA_KEY_RELOAD (126 = s3eKeyBack) in Android touch_screen_mode: the game
+     * binds s3eKeyBack to DeviceBack (pause menu) on non-Xperia devices. */
+    if (!touch_screen_mode()) {
+        game_action_apply(ctrl_action_down(mask, CTRL_BIND_RELOAD), &KEYMAP_RELOAD);
+    }
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_TACTICAL), &KEYMAP_TACTICAL);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_GRENADE), &KEYMAP_GRENADE);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_AIM), &KEYMAP_AIM);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_SHOOT), &KEYMAP_SHOOT);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_PAUSE), &KEYMAP_START);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_CROUCH), &KEYMAP_CROUCH);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_ALT_FIRE), &KEYMAP_ALT_FIRE);
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_SWITCH_WEAPON), &KEYMAP_CHANGE_WEAPON);
+}
+
+/* Zombies match controller update through native_input: direct yaw/pitch with custom launcher
+ * sensitivity, direct SendAnalogStick with console-style L3 toggle sprint, and direct
+ * OnInputAction / ON_RELOAD_BUTTON so Reload never sends s3eKeyBack (126) and never pauses. */
+static void input_update_controller_native(uint32_t mask, uint64_t dt, uint64_t now) {
+    g_prev_a = input_button(SDL_BUTTON_A);
+    float lx = input_axis_normalized(SDL_AXIS_LEFTX);
+    float ly = input_axis_normalized(SDL_AXIS_LEFTY);
+    float rx = input_axis_normalized(SDL_AXIS_RIGHTX);
+    float ry = input_axis_normalized(SDL_AXIS_RIGHTY);
+    int sprinting = ctrl_update_sprint(mask, ly);
+
+    native_input_controller_move(lx, ly, sprinting != 0);
+    native_input_controller_look(rx, ry, dt);
+
+    native_input_action(NATIVE_SHOOT, ctrl_action_down(mask, CTRL_BIND_SHOOT) != 0);
+    ctrl_update_aim(ctrl_action_down(mask, CTRL_BIND_AIM), now);
+    native_input_action(NATIVE_USE, ctrl_action_down(mask, CTRL_BIND_USE) != 0);
+    native_input_action(NATIVE_RELOAD, ctrl_action_down(mask, CTRL_BIND_RELOAD) != 0);
+    native_input_action(NATIVE_MELEE, ctrl_action_down(mask, CTRL_BIND_MELEE) != 0);
+    native_input_action(NATIVE_GRENADE, ctrl_action_down(mask, CTRL_BIND_GRENADE) != 0);
+    native_input_action(NATIVE_TACTICAL, ctrl_action_down(mask, CTRL_BIND_TACTICAL) != 0);
+    native_input_action(NATIVE_CROUCH, ctrl_action_down(mask, CTRL_BIND_CROUCH) != 0);
+    native_input_action(NATIVE_FIRE_MODE, ctrl_action_down(mask, CTRL_BIND_ALT_FIRE) != 0);
+    native_input_action(NATIVE_SWITCH_WEAPON, ctrl_action_down(mask, CTRL_BIND_SWITCH_WEAPON) != 0);
+
+    /* Pause still uses XperiaPause (key 72 = 'H'), never key 126 (s3eKeyBack). */
+    game_action_apply(ctrl_action_down(mask, CTRL_BIND_PAUSE), &KEYMAP_START);
 }
 
 static void input_update_game_touchpads(void) {
@@ -1159,7 +1440,9 @@ static void input_close_controller(void) {
     input_release_pointer();
     touchpad_release_all();
     keyboard_release_all();
+    native_input_release();
     input_reset_triggers();
+    ctrl_reset_sprint_toggle();
     g_prev_select = 0;
     g_prev_a = 0;
     g_input_last_ms = 0;
@@ -1652,15 +1935,19 @@ void input_pump(void) {
     }
     g_sdl.GameControllerUpdate();
     g_hat_mask = input_current_hat_mask();
+    load_controller_bindings();
+    uint32_t ctrl_mask = ctrl_current_mask();
 
-    int select = input_button(SDL_BUTTON_BACK);
+    int select = ctrl_action_down(ctrl_mask, CTRL_BIND_CURSOR_TOGGLE);
     if (select && !g_prev_select) {
         if (g_cursor_active) {
             input_release_pointer();
         } else {
             touchpad_release_all();
             keyboard_release_all();
+            native_input_release();
             input_reset_triggers();
+            ctrl_reset_sprint_toggle();
         }
         g_cursor_active = !g_cursor_active;
     }
@@ -1669,12 +1956,51 @@ void input_pump(void) {
     if (g_cursor_active) {
         touchpad_release_all();
         keyboard_release_all();
+        native_input_release();
         input_reset_triggers();
+        ctrl_reset_sprint_toggle();
         input_update_cursor(dt);
     } else {
         input_release_pointer();
-        input_update_game_touchpads();
-        input_update_game_keys();
+        enum native_match match = native_input_match();
+        if (native_input_available() && match == NATIVE_MATCH_ZOMBIES) {
+            touchpad_release_all();
+            /* Release any non-pause Xperia keys that may have been down outside a match. */
+            game_action_apply(0, &KEYMAP_ACTION);
+            game_action_apply(0, &KEYMAP_RELOAD);
+            game_action_apply(0, &KEYMAP_MELEE);
+            game_action_apply(0, &KEYMAP_TACTICAL);
+            game_action_apply(0, &KEYMAP_GRENADE);
+            game_action_apply(0, &KEYMAP_AIM);
+            game_action_apply(0, &KEYMAP_SHOOT);
+            game_action_apply(0, &KEYMAP_CROUCH);
+            game_action_apply(0, &KEYMAP_ALT_FIRE);
+            game_action_apply(0, &KEYMAP_CHANGE_WEAPON);
+            input_update_controller_native(ctrl_mask, dt, now);
+        } else {
+            native_input_release();
+            if (!native_input_available() || match == NATIVE_MATCH_DEAD_OPS) {
+                float ly = input_axis_normalized(SDL_AXIS_LEFTY);
+                int sprinting = ctrl_update_sprint(ctrl_mask, ly);
+                input_update_game_touchpads();
+                input_update_game_keys(ctrl_mask, sprinting);
+            } else {
+                /* Menus or paused: keep pause/resume working, never emit s3eKeyBack (126). */
+                ctrl_reset_sprint_toggle();
+                touchpad_release_all();
+                game_action_apply(0, &KEYMAP_ACTION);
+                game_action_apply(0, &KEYMAP_RELOAD);
+                game_action_apply(0, &KEYMAP_MELEE);
+                game_action_apply(0, &KEYMAP_TACTICAL);
+                game_action_apply(0, &KEYMAP_GRENADE);
+                game_action_apply(0, &KEYMAP_AIM);
+                game_action_apply(0, &KEYMAP_SHOOT);
+                game_action_apply(0, &KEYMAP_CROUCH);
+                game_action_apply(0, &KEYMAP_ALT_FIRE);
+                game_action_apply(0, &KEYMAP_CHANGE_WEAPON);
+                game_action_apply(ctrl_action_down(ctrl_mask, CTRL_BIND_PAUSE), &KEYMAP_START);
+            }
+        }
     }
 
 out:
